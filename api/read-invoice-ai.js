@@ -2,6 +2,7 @@ import { invoiceUnitCostFromExtraction, normalizeExtractedLineQuantities } from 
 import { matchInvoiceLineToExistingProduct } from "../src/domain/invoiceProductMatching.js";
 import { PRODUCT_RESOLUTION_MODES, canonicalProductMatchSource } from "../src/domain/invoiceProductResolution.js";
 import { extractionQualityScore, fallbackReasonsForExtraction, validateInvoiceExtraction } from "../src/domain/invoiceValidation.js";
+import { readInvoiceFromLayoutText } from "../src/domain/supplierLayoutReaders.js";
 import {
   PURCHASING_DOCUMENT_TYPES,
   defaultInventoryEffectForCreditReason,
@@ -761,6 +762,25 @@ export async function handleReadInvoiceAi(event) {
   const invoiceText = asString(payload.invoiceText || payload.text || payload.ocrText);
   const attachedFiles = Array.isArray(payload.files) ? payload.files.map(aiFileContent).filter(Boolean) : [];
   if (!invoiceText && !attachedFiles.length) return json(400, { error: "Upload an invoice PDF/photo or provide invoice text" });
+
+  // Known supplier layouts are read from the page text without the AI, and kept only when their
+  // rows add up to the printed totals. Anything else goes to the AI as before.
+  const layoutRead = invoiceText ? readInvoiceFromLayoutText(invoiceText) : null;
+  if (layoutRead) {
+    const fromLayout = normalizeInvoice(layoutRead, invoiceText, {
+      products: payload.products || [],
+      supplierMappings: payload.supplierMappings || payload.supplier_product_mappings || [],
+      organisationId: payload.organisationId || payload.organizationId || payload.companyId || "",
+      locationId: payload.locationId || "",
+      modelUsed: `layout:${layoutRead.reader}`,
+    });
+    const addsUp = fromLayout.lines.length > 0 && !(fromLayout.invoiceReviewReasons || []).includes("lines_do_not_add_up");
+    if (addsUp) {
+      safeLogInvoiceRun({ modelUsed: fromLayout.extractionModel, fallbackUsed: false, fallbackReason: "", processingDuration: 0, pageCount: 1, lineCount: fromLayout.lines.length, invoiceNeedsReview: fromLayout.invoiceNeedsReview });
+      return json(200, { ...fromLayout, extractionModel: `layout:${layoutRead.reader}`, fallbackModelUsed: false, fallbackReason: "", legacyCompatibilityUsed: false });
+    }
+    console.info("invoice_layout_reader_not_used", { reader: layoutRead.reader, line_count: fromLayout.lines.length });
+  }
 
   const claudeKey = anthropicKey();
   const openAiKey = apiKey();
