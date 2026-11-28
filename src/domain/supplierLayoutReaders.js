@@ -270,6 +270,13 @@ function readDirectSeafood(text) {
   };
 }
 
+// Albion's invoice date: the value under "Invoice Date" (the due date sits next to it).
+export function albionInvoiceDate(text = "") {
+  const all = linesOf(text);
+  const headerIndex = all.findIndex((line) => /Invoice Date/i.test(line) && /Due Date/i.test(line));
+  return headerIndex >= 0 ? isoDate(valueBelow(all, headerIndex, "Invoice Date")) : "";
+}
+
 const READERS = [readTgFruits, readAlbion, readElite, readDirectSeafood];
 
 export function readInvoiceFromLayoutText(text = "") {

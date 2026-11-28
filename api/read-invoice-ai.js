@@ -1,8 +1,8 @@
-import { invoiceUnitCostFromExtraction, normalizeExtractedLineQuantities } from "../src/domain/invoiceParsing.js";
+import { invoiceUnitCostFromExtraction, normalizeExtractedLineQuantities, quantityFromSourceText } from "../src/domain/invoiceParsing.js";
 import { matchInvoiceLineToExistingProduct } from "../src/domain/invoiceProductMatching.js";
 import { PRODUCT_RESOLUTION_MODES, canonicalProductMatchSource } from "../src/domain/invoiceProductResolution.js";
 import { extractionQualityScore, fallbackReasonsForExtraction, validateInvoiceExtraction } from "../src/domain/invoiceValidation.js";
-import { readInvoiceFromLayoutText } from "../src/domain/supplierLayoutReaders.js";
+import { albionInvoiceDate, readInvoiceFromLayoutText } from "../src/domain/supplierLayoutReaders.js";
 import {
   PURCHASING_DOCUMENT_TYPES,
   defaultInventoryEffectForCreditReason,
@@ -249,6 +249,9 @@ function inferAlbionDeliveryDate(text = "") {
 
 function preferredInvoiceDate(supplier, sourceText, fallbackDate = "") {
   if (/albion/i.test(`${supplier} ${sourceText}`)) {
+    // Invoices print "Invoice Date" next to "Due Date" (+7 days): the invoice date wins.
+    const invoiceDate = albionInvoiceDate(sourceText);
+    if (invoiceDate) return invoiceDate;
     const deliveryDate = inferAlbionDeliveryDate(sourceText);
     if (deliveryDate) return deliveryDate;
   }
@@ -318,7 +321,10 @@ function normalizeInvoice(invoice, sourceText, {
         lineTotal: asNumber(extractedLine.lineTotal, asNumber(extractedLine.quantity, 1) * asNumber(extractedLine.unitCost, 0)),
         casePrice: asNumber(extractedLine.casePrice, 0),
       });
-      const line = received;
+      // A weight or count line read as "1 x total": take the printed quantity and price back
+      // from the product's row on the page when exactly one reading fits.
+      const recovered = received.lineStatus ? null : quantityFromSourceText(received, sourceText);
+      const line = recovered ? { ...received, ...recovered, quantityRecoveredFromText: true } : received;
       const quantity = asNumber(line.quantity, 1);
       const rawUnitCost = asNumber(line.unitCost, 0);
       const lineTotal = asNumber(line.lineTotal, quantity * rawUnitCost);
@@ -625,7 +631,9 @@ Supplier-specific guidance:
 - For every other supplier return casePrice, cases and splits as 0.
 - Direct Seafoods rows have Qty, a weight in KG, a price per KG and a Value. For items priced per KG return quantity = the KG weight and unitCost = the price per KG. A row whose Value is 0.00 or that says the product is not available: quantity 0 and lineTotal 0 (keep its printed price as unitCost).
 - Ashley James rows marked NOT AVAILABLE or with value 0.00: quantity 0 and lineTotal 0 (keep the printed price as unitCost).
-- Albion Fine Foods order pages contain both ORDER DATE and DELIVERY DATE. Use DELIVERY DATE as invoiceDate, never ORDER DATE or the browser print timestamp.
+- Albion Fine Foods invoices print "Invoice Date" next to "Due Date": invoiceDate is the Invoice Date, never the Due Date. Read every row of the table (Qty Del., Unit, Item Code, Item Description, Price, Line Total); quantity is Qty Del., which can be a weight such as 0.10 kg. Only Albion order pages (with ORDER DATE and DELIVERY DATE headings, no Invoice Date) use the DELIVERY DATE.
+- Direct Seafoods: document_number is the DOCUMENT NO. value, never OUR ORDER NO. or YOUR ORDER NO.
+- Weight-priced rows (KILO, KG, a decimal quantity): return the printed quantity and price per kg; never return quantity 1 with the line total as unitCost.
 - Products may have dates before them; ignore repeated dates unless it is the invoice date.
 
 Known suppliers in this MarginFlow database:

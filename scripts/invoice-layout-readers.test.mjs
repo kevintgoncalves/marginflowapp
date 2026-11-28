@@ -81,3 +81,23 @@ test("text from an unknown supplier goes to the AI as before", async () => {
   assert.equal(result.aiCalls, 1);
   assert.equal(result.body.lines.length, 1);
 });
+
+test("AI path: Albion due date is replaced by the invoice date, and a weight line read as 1 x total is restored", async () => {
+  const text = `
+     Albion Fine Food Ltd
+           Invoice Date               Due Date                    Invoice No.
+             22/11/26                  29/11/26                   90001234
+     VINE TOMATOES                       KILO          2.10      2.20       0.00       4.62
+                                                                    Net Total     4.62`;
+  const ai = {
+    supplier: "Albion Fine Foods", document_type: "invoice", document_number: "90001234", invoiceDate: "2026-11-29", currency: "GBP",
+    lines: [{ productName: "VINE TOMATOES", rawDescription: "VINE TOMATOES", quantity: 1, unitCost: 4.62, lineTotal: 4.62, confidence: 0.9 }],
+    adjustments: [], net_total: 4.62, vat_total: 0, gross_total: 4.62,
+  };
+  const result = await read(text, ai);
+  assert.equal(result.aiCalls, 1);
+  assert.equal(result.body.invoiceDate, "2026-11-22");
+  assert.equal(result.body.lines[0].quantity, 2.1);
+  assert.equal(result.body.lines[0].unitCost, 2.2);
+  assert.equal(result.body.lines[0].lineTotal, 4.62);
+});
