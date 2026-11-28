@@ -3454,6 +3454,18 @@ code {
   width: 100px;
 }
 
+.stocktake-unit-warning {
+  display: block;
+  margin-top: 3px;
+  color: var(--warning);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.stocktake-unit-issue td {
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+
 .match-status {
   display: block;
   color: var(--text);

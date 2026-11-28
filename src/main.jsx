@@ -289,6 +289,7 @@ import {
   resolveStocktakeImportReviewRow,
   stocktakeTemplateRows,
 } from "./domain/stocktakeImport.js";
+import { applyCountUnit, stocktakeCountUnitOptions, stocktakeLineUnitIssue, stocktakeLinesNeedingUnit } from "./domain/stocktakeCountUnit.js";
 import { createStocktakeProductIndex } from "./domain/stocktakeProductMatching.js";
 import { isActiveLabourRow } from "./domain/labourWeek.js";
 import { DIFFERENCE_KINDS, SETTINGS_MODULES, applyBrowserVersion, cloudFirstStorage, mergeDifferenceLists } from "./domain/cloudFirstLoad.js";
@@ -13806,6 +13807,13 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
       setModal((current) => ({ ...current, status: "Every counted row needs an existing product, a zero or positive count, and a valid unit cost." }));
       return;
     }
+    // A count whose unit does not match its price would be valued wrongly: finalising waits for
+    // a decision on each one. Saving progress keeps the lines as they are.
+    const unitDecisions = finalise && !isManual ? stocktakeLinesNeedingUnit(sourceLines) : [];
+    if (unitDecisions.length) {
+      setModal((current) => ({ ...current, reviewing: true, status: `Choose the unit counted for ${unitDecisions.length} line(s) marked below before finalising.` }));
+      return;
+    }
     const normalizedLines = sourceLines.map((line) => {
       const product = products.find((candidate) => candidate.id === line.matchedProductId);
       return { ...line, productName: product?.name || line.productName, stockValue: Number(line.quantity) * Number(line.unitCost) };
@@ -13866,6 +13874,11 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
       .sort((left, right) => String(right.date).localeCompare(String(left.date)))[0];
     return previous && !(previous.prepLines || []).length ? previous : null;
   };
+
+  const updateReviewUnit = (lineId, countUnit) => setModal((current) => ({
+    ...current,
+    lines: current.lines.map((line) => (line.matchedProductId || line.id) === lineId ? applyCountUnit(line, countUnit) : line),
+  }));
 
   const updateReviewQuantity = (productId, value) => setModal((current) => ({
     ...current,
@@ -13945,14 +13958,25 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
               <div className="stocktake-final-review">
                 <div className="panel-head"><div><h2>Final review</h2><span>{modal.lines.length} products counted</span></div><strong>{money(modal.lines.reduce((sum, line) => sum + numberValue(line.stockValue), 0))}</strong></div>
                 <div className="table-wrap stocktake-review-table"><table>
-                  <thead><tr><th>Product</th><th>Unit</th><th>Count</th><th>Stock value</th><th></th></tr></thead>
-                  <tbody>{modal.lines.map((line) => <tr key={line.matchedProductId || line.id}>
-                    <td data-label="Product"><strong>{line.productName}</strong></td>
-                    <td data-label="Unit">{line.unit || line.packSize || "-"}</td>
+                  <thead><tr><th>Product</th><th>Unit</th><th>Count</th><th>Price</th><th>Stock value</th><th></th></tr></thead>
+                  <tbody>{modal.lines.map((line) => {
+                    const unitIssue = stocktakeLineUnitIssue(line);
+                    const unitOptions = stocktakeCountUnitOptions(line).options;
+                    const lineKey = line.matchedProductId || line.id;
+                    return <tr className={unitIssue ? "stocktake-unit-issue" : undefined} key={lineKey}>
+                    <td data-label="Product"><strong>{line.productName}</strong>{line.packSize && <small> · {line.packSize}</small>}{unitIssue && <small className="stocktake-unit-warning">{unitIssue.message}</small>}</td>
+                    <td data-label="Unit">{unitIssue || unitOptions.length > 1
+                      ? <select aria-label={`${line.productName} count unit`} value={unitIssue ? "" : line.countUnit} onChange={(event) => updateReviewUnit(lineKey, event.target.value)}>
+                        {unitIssue && <option value="">{line.unit ? `${line.unit} (to check)` : "Choose unit"}</option>}
+                        {unitOptions.map((option) => <option key={option.countUnit} value={option.countUnit}>{option.label} · {money(numberValue(line.packUnitCost, line.unitCost) / option.factor)}</option>)}
+                      </select>
+                      : line.unit}</td>
                     <td data-label="Count"><input min="0" step="0.01" type="number" value={line.quantity} onChange={(event) => updateReviewQuantity(line.matchedProductId, event.target.value)} /></td>
+                    <td data-label="Price">{money(line.unitCost)}{line.unit ? ` / ${line.unit}` : ""}</td>
                     <td data-label="Stock value">{money(line.stockValue)}</td>
                     <td><button className="icon danger" title="Remove count" onClick={() => removeCount(line.matchedProductId)} type="button"><Trash2 size={15} /></button></td>
-                  </tr>)}</tbody>
+                  </tr>;
+                  })}</tbody>
                 </table></div>
               </div>
             ) : modal.entryMode === "Manual Value" ? (
@@ -14039,7 +14063,7 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
               <button className="icon" onClick={() => setViewingStocktake(null)} type="button"><X size={16} /></button>
             </div>
             {[...(viewingStocktake.openingLines || []), ...(viewingStocktake.lines || [])].map((line) => (
-              <div className="compact-row" key={line.id}><span>{line.productName}</span><span>{line.quantity} x {money(line.unitCost)}</span><strong>{money(line.stockValue)}</strong></div>
+              <div className="compact-row" key={line.id}><span>{line.productName}{stocktakeLineUnitIssue(line) && <small className="stocktake-unit-warning">{stocktakeLineUnitIssue(line).message}</small>}</span><span>{line.quantity} {line.unit || "(no unit)"} x {money(line.unitCost)}</span><strong>{money(line.stockValue)}</strong></div>
             ))}
             {(viewingStocktake.prepLines || []).map((line) => (
               <div className="compact-row" key={line.id}><span>Prep: {line.type === "recipe" ? line.recipeName : `${line.zone} (estimate)`}</span><span>{line.type === "recipe" ? `${line.quantity} ${line.unit}` : "Estimate"}</span><strong>{money(line.value)}</strong></div>

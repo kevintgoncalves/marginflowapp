@@ -2,9 +2,12 @@ import React, { useMemo, useRef, useState } from "react";
 import { Edit3, PackageSearch, Plus, Search, Trash2 } from "lucide-react";
 import { rankProductCandidates } from "../../domain/productMatching.js";
 import { parseImportedStockCount, stocktakeEntryFromProduct } from "../../domain/stocktakeImport.js";
+import { stocktakeCountUnitOptions } from "../../domain/stocktakeCountUnit.js";
 
+// The unit the product's price is for, which is what staff should count in.
 function displayUnit(product = {}) {
-  return product.unit || product.unitOfMeasure || product.packSize || "Unit not set";
+  const { options, defaultCountUnit } = stocktakeCountUnitOptions(product);
+  return options.find((option) => option.countUnit === defaultCountUnit)?.label || "Unit to choose";
 }
 
 export default function LiveStocktakeEntry({
@@ -23,12 +26,14 @@ export default function LiveStocktakeEntry({
   const [browseDepartment, setBrowseDepartment] = useState(department || "All departments");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [quantity, setQuantity] = useState("");
+  const [countUnit, setCountUnit] = useState("");
   const [status, setStatus] = useState("");
   const searchRef = useRef(null);
   const countedLines = lines.filter((line) => line.matchedProductId && line.quantity !== null && line.quantity !== undefined);
   const countedByProduct = useMemo(() => new Map(countedLines.map((line) => [line.matchedProductId, line])), [countedLines]);
   const activeProducts = useMemo(() => products.filter((product) => product.active !== false), [products]);
   const selectedProduct = activeProducts.find((product) => product.id === selectedProductId) || null;
+  const unitChoice = selectedProduct ? stocktakeCountUnitOptions(selectedProduct) : null;
   const candidates = useMemo(() => {
     if (query.trim()) return rankProductCandidates(query, productIndex, { limit: 5, minimumScore: 0.2 }).map((entry) => entry.product);
     return activeProducts
@@ -41,6 +46,7 @@ export default function LiveStocktakeEntry({
     const current = countedByProduct.get(product.id);
     setSelectedProductId(product.id);
     setQuantity(current ? String(current.quantity) : "");
+    setCountUnit(current?.countUnit || stocktakeCountUnitOptions(product).defaultCountUnit || "");
     setStatus("");
   };
 
@@ -51,11 +57,17 @@ export default function LiveStocktakeEntry({
       setStatus("Enter zero or a positive quantity.");
       return;
     }
+    if (unitChoice?.needsChoice && !countUnit) {
+      setStatus("Choose the unit you counted in: the product has no pack size.");
+      return;
+    }
     const replacing = countedByProduct.has(selectedProduct.id);
-    onApplyEntries([stocktakeEntryFromProduct(selectedProduct, parsed.count, { department, source: "live" })]);
-    setStatus(`${selectedProduct.name} ${replacing ? "updated" : "counted"}: ${parsed.count}.`);
+    onApplyEntries([stocktakeEntryFromProduct(selectedProduct, parsed.count, { department, source: "live", countUnit })]);
+    const unitLabel = unitChoice?.options.find((option) => option.countUnit === countUnit)?.label || "";
+    setStatus(`${selectedProduct.name} ${replacing ? "updated" : "counted"}: ${parsed.count}${unitLabel ? ` ${unitLabel}` : ""}.`);
     setSelectedProductId("");
     setQuantity("");
+    setCountUnit("");
     setQuery("");
     setTimeout(() => searchRef.current?.focus(), 0);
   };
@@ -102,7 +114,12 @@ export default function LiveStocktakeEntry({
             {selectedProduct ? (
               <>
                 <div><span>Product</span><strong>{selectedProduct.name}</strong></div>
-                <div><span>Unit</span><strong>{displayUnit(selectedProduct)}</strong></div>
+                {unitChoice && (unitChoice.options.length > 1 || unitChoice.needsChoice)
+                  ? <label>Counted in<select aria-label={`${selectedProduct.name} count unit`} value={countUnit} onChange={(event) => setCountUnit(event.target.value)}>
+                    {unitChoice.needsChoice && <option value="">Choose unit</option>}
+                    {unitChoice.options.map((option) => <option key={option.countUnit} value={option.countUnit}>{option.label}</option>)}
+                  </select></label>
+                  : <div><span>Unit</span><strong>{displayUnit(selectedProduct)}</strong></div>}
                 {countedByProduct.has(selectedProduct.id) && <div className="current-count"><span>Current count</span><strong>{countedByProduct.get(selectedProduct.id).quantity}</strong></div>}
                 <label>Quantity<input inputMode="decimal" min="0" step="0.01" type="number" value={quantity} onChange={(event) => setQuantity(event.target.value)} onKeyDown={(event) => event.key === "Enter" && submitCount()} /></label>
                 <button disabled={!canEdit} onClick={submitCount} type="button"><Plus size={17} />{countedByProduct.has(selectedProduct.id) ? "Update count" : "Add count"}</button>
@@ -114,7 +131,7 @@ export default function LiveStocktakeEntry({
         <div className="live-count-review">
           {countedLines.map((line) => (
             <div className="live-review-row" key={line.matchedProductId || line.id}>
-              <span><strong>{line.productName}</strong><small>{line.unit || line.packSize || "Unit not set"}</small></span>
+              <span><strong>{line.productName}</strong><small>{line.unit || "Unit to choose"}</small></span>
               <strong>{line.quantity}</strong>
               {canEdit && <div className="row-actions">
                 <button className="icon" title="Edit count" onClick={() => {

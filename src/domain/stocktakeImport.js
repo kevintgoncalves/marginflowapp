@@ -5,6 +5,7 @@ import {
   matchStocktakeProduct,
   stocktakeProductCode,
 } from "./stocktakeProductMatching.js";
+import { countUnitFields, stocktakeCountUnitOptions } from "./stocktakeCountUnit.js";
 
 export const STOCKTAKE_IMPORT_MODES = Object.freeze({
   MARGINFLOW_TEMPLATE: "marginflow_template",
@@ -65,21 +66,24 @@ export function stocktakeEntryFromProduct(product = {}, quantity = null, {
   rowNumber = 0,
   source = "live",
   sourceUnitCost = null,
+  sourceUnit = "",
+  countUnit = "",
 } = {}) {
-  const unitCost = sourceUnitCost === null || sourceUnitCost === undefined || String(sourceUnitCost).trim() === ""
+  // The price of one pack as invoiced (or as given in the file); the count unit follows it.
+  const packUnitCost = sourceUnitCost === null || sourceUnitCost === undefined || String(sourceUnitCost).trim() === ""
     ? numberValue(product.unitCost, 0)
     : numberValue(sourceUnitCost, numberValue(product.unitCost, 0));
+  const unitFields = countUnitFields(product, packUnitCost, { countUnit, sourceUnit });
   return {
     id: `stock-${source}-${product.id}-${rowNumber || "entry"}`,
     productName: productName(product),
     matchedProductId: product.id,
     supplier: product.supplier || "",
-    unit: product.unit || product.unitOfMeasure || product.baseUnit || "",
     packSize: product.packSize || "",
     department: product.department || department,
     quantity,
-    unitCost,
-    stockValue: numberValue(quantity, 0) * unitCost,
+    ...unitFields,
+    stockValue: numberValue(quantity, 0) * unitFields.unitCost,
     hasCount: true,
     counted: true,
     stocktakeSource: source,
@@ -229,6 +233,7 @@ export function confirmedStocktakeImportEntries(reviewRows = [], products = [], 
       rowNumber: row.rowNumber,
       source: row.source || "external_import",
       sourceUnitCost: row.sourceUnitCost,
+      sourceUnit: row.unit || "",
     })];
   });
 }
@@ -265,6 +270,12 @@ export function mergeStocktakeCountLines(existingLines = [], importedLines = [])
 
 export const applyStocktakeEntries = mergeStocktakeCountLines;
 
+// The unit staff count in: the one the Cost column is for.
+function templateCountUnit(product = {}) {
+  const { options, defaultCountUnit } = stocktakeCountUnitOptions(product);
+  return options.find((option) => option.countUnit === defaultCountUnit)?.label || "";
+}
+
 export function stocktakeTemplateRows(products = []) {
   const rows = [["Product ID", "Product", "SKU / Code", "Unit", "Pack Size", "Cost", "Count", "Supplier", "Department"]];
   [...products]
@@ -274,7 +285,7 @@ export function stocktakeTemplateRows(products = []) {
       product.id || "",
       productName(product),
       stocktakeProductCode(product),
-      product.unit || product.unitOfMeasure || "",
+      templateCountUnit(product),
       product.packSize || "",
       numberValue(product.unitCost, 0) || "",
       "",
