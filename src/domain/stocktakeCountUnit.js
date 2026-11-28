@@ -197,10 +197,10 @@ function basisChoices(line, reading) {
 }
 
 // Count unit fields for a new line from a product: the default unit, or the one chosen.
-export function countUnitFields(product = {}, packUnitCost = 0, { countUnit = "", sourceUnit = "", priceBasis = null } = {}) {
+export function countUnitFields(product = {}, packUnitCost = 0, { countUnit = "", sourceUnit = "", priceBasis = null, priceBasisSource = "import" } = {}) {
   const basis = multipackPriceBasis(product);
   const basisFields = basis
-    ? (priceBasis ? { priceBasis, priceBasisSource: "import" } : { priceBasis: basis.basis, priceBasisSource: basis.source })
+    ? (priceBasis ? { priceBasis, priceBasisSource } : { priceBasis: basis.basis, priceBasisSource: basis.source })
     : {};
   const base = { packSize: product.packSize || "", unit: product.unit || product.unitOfMeasure || "", priceBasis: basisFields.priceBasis || "", packUnitCost, unitCost: packUnitCost, quantity: 0 };
   const { options, defaultCountUnit, needsChoice } = stocktakeCountUnitOptions(base);

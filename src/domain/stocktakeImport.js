@@ -69,12 +69,13 @@ export function stocktakeEntryFromProduct(product = {}, quantity = null, {
   sourceUnit = "",
   countUnit = "",
   priceBasis = null,
+  priceBasisSource = "import",
 } = {}) {
   // The price of one pack as invoiced (or as given in the file); the count unit follows it.
   const packUnitCost = sourceUnitCost === null || sourceUnitCost === undefined || String(sourceUnitCost).trim() === ""
     ? numberValue(product.unitCost, 0)
     : numberValue(sourceUnitCost, numberValue(product.unitCost, 0));
-  const unitFields = countUnitFields(product, packUnitCost, { countUnit, sourceUnit, priceBasis });
+  const unitFields = countUnitFields(product, packUnitCost, { countUnit, sourceUnit, priceBasis, priceBasisSource });
   return {
     id: `stock-${source}-${product.id}-${rowNumber || "entry"}`,
     productName: productName(product),

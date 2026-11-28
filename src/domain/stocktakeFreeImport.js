@@ -541,7 +541,7 @@ export function valueFreeImportRow(row = {}, target = null, { costingContext = n
     }
     if (content?.basisPending && !row.packContent) {
       issues.basisPending = true;
-      warnings.push(`Is the price of ${product.packSize} per case or per item? Choose once and it is kept for this product.`);
+      warnings.push(`Is the price of ${product.packSize} per case or per item? The answer is used for this stocktake only.`);
     }
   }
   const packs = round(conversion.packs, 4);
@@ -788,6 +788,17 @@ export function setFreeImportPackContent(rows = [], rowId, content = {}, { produ
   });
 }
 
+// "Per case or per item?" answered in the import: kept on the row (and so on the stocktake
+// line), never on the product.
+export function answerFreeImportBasis(rows = [], rowId, basis, { products = [], recipes = [], costingContext = null } = {}) {
+  const row = rows.find((candidate) => candidate.id === rowId);
+  if (!row || row.target?.type !== TARGET_TYPES.PRODUCT) return rows;
+  const product = products.find((candidate) => candidate.id === row.target.id);
+  const conversion = product ? basisConversion(product, basis) : null;
+  if (!conversion) return rows;
+  return setFreeImportPackContent(rows, rowId, { quantity: conversion.baseQuantity, base: conversion.baseUnit }, { products, recipes, costingContext });
+}
+
 // Packs typed by the user for a row ("6 punnets" = 0.5 box): used as they are.
 export function setFreeImportPacks(rows = [], rowId, packs, { products = [], recipes = [], costingContext = null } = {}) {
   return rows.map((row) => {
@@ -895,8 +906,10 @@ export function freeImportResult(rows = [], { products = [], department = "", pr
     const product = products.find((candidate) => candidate.id === productId);
     if (!product) return [];
     // Packs are counted in the unit the price was read as (a whole case or one item).
-    const priceBasis = priceBasisForContent(product.packSize || "", group.rows[0].conversion?.content) || null;
-    const entry = stocktakeEntryFromProduct(product, round(group.packs, 4), { department, rowNumber: group.rows[0].rowNumber, source: "external_import", priceBasis });
+    const content = group.rows[0].conversion?.content;
+    const priceBasis = priceBasisForContent(product.packSize || "", content) || null;
+    const priceBasisSource = content?.source === "stocktake" ? "stocktake" : "import";
+    const entry = stocktakeEntryFromProduct(product, round(group.packs, 4), { department, rowNumber: group.rows[0].rowNumber, source: "external_import", priceBasis, priceBasisSource });
     return [{
       ...entry,
       importedFrom: group.rows.map((row) => `${row.productText} ${row.quantityText}${row.unitText && !/[a-z]/i.test(row.quantityText) ? ` ${row.unitText}` : ""}`.trim()),

@@ -299,12 +299,11 @@ import {
   freeImportResult,
   learnedAliases,
   mergeImportedCounts,
-  basisConversion,
+  answerFreeImportBasis,
   mergePrepLines,
   parseFreeStocktakeImport,
   prepTotals,
   productsWithLearnedAliases,
-  revalueProductRows,
 } from "./domain/stocktakeFreeImport.js";
 import { departmentStockPosition, periodStockResult, stockUnavailableReason } from "./domain/stockPeriod.js";
 import { downloadRowsExcel, downloadStocktakeTemplateExcel, rowsFromStocktakeExcelFile } from "./utils/stocktakeTemplateFile.js";
@@ -13731,14 +13730,10 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
     }));
   };
 
-  // "Per case or per item?" answered in the import is kept on the product, as the recipe editor does.
+  // "Per case or per item?" answered in the import stays on this stocktake; the product is not changed.
   const confirmImportBasis = (row, basis) => {
-    const product = products.find((candidate) => candidate.id === row.target?.id);
-    const conversion = product ? basisConversion(product, basis) : null;
-    if (!conversion || !permissions.canImport) return;
-    const updated = { ...product, recipeConversion: { ...conversion, confirmedAt: new Date().toISOString() }, updatedAt: new Date().toISOString() };
-    setProducts((current) => current.map((candidate) => (candidate.id === updated.id ? { ...candidate, recipeConversion: updated.recipeConversion, updatedAt: updated.updatedAt } : candidate)));
-    setModal((current) => ({ ...current, pendingImport: revalueProductRows(current.pendingImport, updated, { products, recipes, costingContext }) }));
+    if (!permissions.canImport) return;
+    setModal((current) => ({ ...current, pendingImport: answerFreeImportBasis(current.pendingImport, row.id, basis, { products, recipes, costingContext }) }));
   };
   const cancelImport = () => setModal((current) => ({ ...current, pendingImport: [], prepEstimates: [], importSummary: null, importFileKey: current.importFileKey + 1, status: "Import cancelled." }));
   const resolveImportRow = (current, rowId, product) => (current.importSummary?.kind === "free"

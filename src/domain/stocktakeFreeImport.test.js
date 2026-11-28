@@ -23,6 +23,7 @@ import {
   productPackContent,
   productsWithLearnedAliases,
   basisConversion,
+  answerFreeImportBasis,
   revalueProductRows,
   setFreeImportPackContent,
   setFreeImportPacks,
@@ -348,7 +349,7 @@ test("A3: N x size packs use the supplier's item answers, or ask case or item", 
   approx(rowFor(result, "Pine nuts").value, 36.58, 2);
   approx(rowFor(result, "Smoked applewood 750g").value, 17.48, 2);
   approx(rowFor(result, "Stuffed vine leaves").packs, 1);
-  // Another supplier with no answers: the row asks, and the answer is kept on the product.
+  // Another supplier with no answers: the row asks. An answer kept on the product (recipe or Check prices) is used.
   const asking = fixParse([["Pine nuts", 1.375, "kg"]]);
   const row = rowFor(asking, "Pine nuts");
   assert.equal(row.basisPending, true);
@@ -363,6 +364,31 @@ test("A3: N x size packs use the supplier's item answers, or ask case or item", 
   assert.equal(after.basisPending, false);
   assert.equal(after.confirmed, true);
   approx(after.value, 36.58, 2);
+});
+
+test("A3b: a case/item answer in the import stays on the stocktake, not on the product", () => {
+  const asking = fixParse([["Pine nuts", 1.375, "kg"]]);
+  const row = rowFor(asking, "Pine nuts");
+  const before = JSON.stringify(fixProducts);
+  const rows = answerFreeImportBasis(asking.reviewRows, row.id, "item", { products: fixProducts, recipes: fixRecipes, costingContext: fixContext() });
+  assert.equal(JSON.stringify(fixProducts), before);
+  const after = rows.find((candidate) => candidate.id === row.id);
+  assert.equal(after.basisPending, false);
+  assert.equal(after.confirmed, true);
+  approx(after.value, 36.58, 2);
+  assert.ok(!after.warnings.some((warning) => /kept for this product/.test(warning)));
+  const [entry] = freeImportResult(rows, { products: fixProducts }).entries;
+  assert.equal(entry.priceBasis, "item");
+  assert.equal(entry.priceBasisSource, "stocktake");
+  approx(entry.stockValue, 36.58, 2);
+  // An unknown basis or a row without a multipack changes nothing.
+  assert.equal(answerFreeImportBasis(asking.reviewRows, row.id, "other", { products: fixProducts }), asking.reviewRows);
+});
+
+test("A3c: a pending case/item row says the answer is for this stocktake only", () => {
+  const row = rowFor(fixParse([["Pine nuts", 1.375, "kg"]]), "Pine nuts");
+  assert.ok(row.warnings.some((warning) => /this stocktake only/.test(warning)));
+  assert.ok(!row.warnings.some((warning) => /kept for this product/.test(warning)));
 });
 
 test("A4: a line worth more than 3x a usual purchase is flagged", () => {
