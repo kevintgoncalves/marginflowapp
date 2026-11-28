@@ -6,8 +6,13 @@
 // Here the count unit comes from the pack, and counting in kg converts the pack price on the
 // line only. Products are never changed. When the pack says nothing, the line keeps its value
 // and is marked for a person to choose; nothing is guessed.
+//
+// "N x size" packs (8x750G) are priced per case by some suppliers and per item inside the case
+// by others. A line uses the answer already confirmed for the article (Check prices or a recipe)
+// or what the invoice price shows; otherwise it asks "case or item?" with the price per kg both
+// ways. An answer given on the stocktake stays on that line (priceBasisSource "stocktake").
 import { numberValue } from "./numberUtils.js";
-import { multipackReading } from "./packPriceBasis.js";
+import { answerBasis, articleAnswer, multipackReading } from "./packPriceBasis.js";
 import { parsePackSize } from "./productPackaging.js";
 import { packSignature, unitPackMeasure } from "./purchaseUnits.js";
 
@@ -15,7 +20,37 @@ export const COUNT_UNIT_ISSUES = Object.freeze({
   MISSING: "missing",
   MISMATCH: "mismatch",
   FILE_UNIT: "file_unit",
+  CASE_OR_ITEM: "case_or_item",
 });
+
+export const PRICE_BASES = Object.freeze({ CASE: "case", ITEM: "item" });
+
+const near = (a, b) => Math.abs(Number(a) - Number(b)) <= Math.max(1e-6, Math.abs(Number(b)) * 0.01);
+
+// For an "N x size" product: { basis: "case" | "item" | "", source }, or null for other packs.
+export function multipackPriceBasis(product = {}) {
+  const pack = product.packSize || "";
+  const reading = multipackReading(pack);
+  if (!reading) return null;
+  const answer = articleAnswer(product, { supplier: product.supplier || "", code: product.supplierProductCode || "", pack });
+  const basis = answerBasis(answer, reading);
+  if (basis === "case" || basis === "item") return { basis, source: "confirmed" };
+  // The invoice price already converted per kg with the item reading.
+  const unitCost = numberValue(product.unitCost);
+  const normalizedCost = numberValue(product.normalizedCost);
+  if (unitCost > 0 && normalizedCost > 0 && String(product.normalizedUnit || "").toLowerCase() === reading.unit && !product.conversionReviewRequired
+    && near(unitCost / normalizedCost, reading.itemQuantity)) return { basis: "item", source: "invoice" };
+  return { basis: "", source: "" };
+}
+
+// The price basis of a multipack valued from a pack content { quantity, base } (free import).
+export function priceBasisForContent(packSize = "", content = null) {
+  const reading = multipackReading(packSize);
+  if (!reading || !content || content.base !== reading.unit) return "";
+  if (near(content.quantity, reading.itemQuantity)) return PRICE_BASES.ITEM;
+  if (near(content.quantity, reading.caseQuantity)) return PRICE_BASES.CASE;
+  return "";
+}
 
 const CONTAINERS = ["box", "case", "tray", "pack", "bag", "sack", "tin", "can", "bottle", "crate", "punnet", "bunch", "each"];
 
@@ -44,7 +79,7 @@ const option = (countUnit, label, factor = 1) => ({ countUnit, label, factor });
 
 // { options: [{ countUnit, label, factor }], defaultCountUnit, needsChoice }.
 // factor = how many count units one priced pack holds, so unit cost = pack price / factor.
-export function stocktakeCountUnitOptions({ packSize = "", unit = "", unitOfMeasure = "" } = {}) {
+export function stocktakeCountUnitOptions({ packSize = "", unit = "", unitOfMeasure = "", priceBasis = "" } = {}) {
   const pack = String(packSize || "").trim();
   const declared = normaliseWord(unit || unitOfMeasure);
 
@@ -64,9 +99,23 @@ export function stocktakeCountUnitOptions({ packSize = "", unit = "", unitOfMeas
 
   const reading = multipackReading(pack);
   if (reading) {
-    // Case or one item inside it is decided separately (review point A2); until then the
-    // line is counted in cases, as it is priced today, and no kg conversion is offered.
-    return { options: [option("case", `case (${multipackText(pack, reading)})`)], defaultCountUnit: "case", needsChoice: false };
+    const caseLabel = `case (${multipackText(pack, reading)})`;
+    const itemLabel = `item (${measureText(reading.itemQuantity, reading.unit)})`;
+    if (priceBasis === PRICE_BASES.CASE) {
+      return {
+        options: [option("case", caseLabel), option("item", itemLabel, reading.count), option(reading.unit, reading.unit, round(reading.caseQuantity))],
+        defaultCountUnit: "case", needsChoice: false, reading,
+      };
+    }
+    if (priceBasis === PRICE_BASES.ITEM) {
+      return {
+        options: [option("item", itemLabel), option("case", caseLabel, round(1 / reading.count)), option(reading.unit, reading.unit, round(reading.itemQuantity))],
+        defaultCountUnit: "item", needsChoice: false, reading,
+      };
+    }
+    // Until someone says whether the price is for the case or one item, the line is counted in
+    // cases, as it is priced today, and no other unit is offered.
+    return { options: [option("case", caseLabel)], defaultCountUnit: "case", needsChoice: false, basisPending: true, reading };
   }
 
   // "5kg sack", "1kg bag", "2kg block": a measure followed by the name of the pack.
@@ -119,16 +168,49 @@ export function applyCountUnit(line = {}, countUnit = "", { confirmed = true } =
   };
 }
 
+// The line's price answered as per case or per item. A count already in a known unit keeps that
+// unit, so counted cases stay cases; a line saved without one still needs its unit chosen.
+export function applyPriceBasis(line = {}, basis = "") {
+  if (![PRICE_BASES.CASE, PRICE_BASES.ITEM].includes(basis) || !multipackReading(line.packSize || "")) return line;
+  const packUnitCost = packPrice(line);
+  const next = { ...line, priceBasis: basis, priceBasisSource: "stocktake", packUnitCost };
+  if (!line.countUnit) return next;
+  const { options, defaultCountUnit } = stocktakeCountUnitOptions(next);
+  const keep = options.some((candidate) => candidate.countUnit === line.countUnit) ? line.countUnit : defaultCountUnit;
+  return applyCountUnit(next, keep, { confirmed: line.countUnitConfirmed !== false });
+}
+
+// A recount of a line replaces its count but keeps a case/item answer given on this stocktake.
+export function keepLineAnswers(existing = {}, incoming = {}) {
+  if (!existing.priceBasis || incoming.priceBasis || existing.priceBasisSource !== "stocktake") return incoming;
+  if (packSignature(existing.packSize || "") !== packSignature(incoming.packSize || "")) return incoming;
+  return applyPriceBasis(incoming, existing.priceBasis);
+}
+
+// Both answers for a pending multipack line, with the price per kg or litre each gives.
+function basisChoices(line, reading) {
+  const price = packPrice(line);
+  return [
+    { basis: PRICE_BASES.CASE, label: `the case (${multipackText(line.packSize, reading)})`, perBase: price / reading.caseQuantity, baseUnit: reading.unit },
+    { basis: PRICE_BASES.ITEM, label: `one item (${measureText(reading.itemQuantity, reading.unit)})`, perBase: price / reading.itemQuantity, baseUnit: reading.unit },
+  ];
+}
+
 // Count unit fields for a new line from a product: the default unit, or the one chosen.
-export function countUnitFields(product = {}, packUnitCost = 0, { countUnit = "", sourceUnit = "" } = {}) {
-  const base = { packSize: product.packSize || "", unit: product.unit || product.unitOfMeasure || "", packUnitCost, unitCost: packUnitCost, quantity: 0 };
+export function countUnitFields(product = {}, packUnitCost = 0, { countUnit = "", sourceUnit = "", priceBasis = null } = {}) {
+  const basis = multipackPriceBasis(product);
+  const basisFields = basis
+    ? (priceBasis ? { priceBasis, priceBasisSource: "import" } : { priceBasis: basis.basis, priceBasisSource: basis.source })
+    : {};
+  const base = { packSize: product.packSize || "", unit: product.unit || product.unitOfMeasure || "", priceBasis: basisFields.priceBasis || "", packUnitCost, unitCost: packUnitCost, quantity: 0 };
   const { options, defaultCountUnit, needsChoice } = stocktakeCountUnitOptions(base);
   const wanted = options.some((candidate) => candidate.countUnit === countUnit) ? countUnit : defaultCountUnit;
   if (!wanted || needsChoice && !countUnit) {
-    return { unit: "", countUnit: "", countUnitFactor: 1, packUnitCost, unitCost: packUnitCost, countUnitConfirmed: false };
+    return { ...basisFields, unit: "", countUnit: "", countUnitFactor: 1, packUnitCost, unitCost: packUnitCost, countUnitConfirmed: false };
   }
   const applied = applyCountUnit(base, wanted);
   const fields = {
+    ...basisFields,
     unit: applied.unit,
     countUnit: applied.countUnit,
     countUnitFactor: applied.countUnitFactor,
@@ -153,7 +235,17 @@ function sameUnitText(text, chosen) {
 
 // null when the line's unit matches its price, otherwise { kind, message, options }.
 export function stocktakeLineUnitIssue(line = {}) {
-  const { options, defaultCountUnit, needsChoice } = stocktakeCountUnitOptions(line);
+  const { options, defaultCountUnit, needsChoice, basisPending, reading } = stocktakeCountUnitOptions(line);
+  if (basisPending) {
+    const choices = basisChoices(line, reading);
+    const money = (value) => `£${value.toFixed(2)}`;
+    return {
+      kind: COUNT_UNIT_ISSUES.CASE_OR_ITEM,
+      message: `Is ${money(packPrice(line))} the price of ${choices[0].label} (${money(choices[0].perBase)}/${reading.unit}) or of ${choices[1].label} (${money(choices[1].perBase)}/${reading.unit})?`,
+      basisChoices: choices,
+      options,
+    };
+  }
   const known = options.find((candidate) => candidate.countUnit === line.countUnit);
   if (line.countUnit && known) {
     if (line.countUnitConfirmed === false) {

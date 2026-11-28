@@ -5,7 +5,7 @@ import {
   matchStocktakeProduct,
   stocktakeProductCode,
 } from "./stocktakeProductMatching.js";
-import { countUnitFields, stocktakeCountUnitOptions } from "./stocktakeCountUnit.js";
+import { countUnitFields, keepLineAnswers, stocktakeCountUnitOptions } from "./stocktakeCountUnit.js";
 
 export const STOCKTAKE_IMPORT_MODES = Object.freeze({
   MARGINFLOW_TEMPLATE: "marginflow_template",
@@ -68,12 +68,13 @@ export function stocktakeEntryFromProduct(product = {}, quantity = null, {
   sourceUnitCost = null,
   sourceUnit = "",
   countUnit = "",
+  priceBasis = null,
 } = {}) {
   // The price of one pack as invoiced (or as given in the file); the count unit follows it.
   const packUnitCost = sourceUnitCost === null || sourceUnitCost === undefined || String(sourceUnitCost).trim() === ""
     ? numberValue(product.unitCost, 0)
     : numberValue(sourceUnitCost, numberValue(product.unitCost, 0));
-  const unitFields = countUnitFields(product, packUnitCost, { countUnit, sourceUnit });
+  const unitFields = countUnitFields(product, packUnitCost, { countUnit, sourceUnit, priceBasis });
   return {
     id: `stock-${source}-${product.id}-${rowNumber || "entry"}`,
     productName: productName(product),
@@ -263,7 +264,7 @@ export function mergeStocktakeCountLines(existingLines = [], importedLines = [])
       next.push({ ...line });
       return;
     }
-    next[existingIndex] = { ...next[existingIndex], ...line, id: next[existingIndex].id || line.id };
+    next[existingIndex] = { ...next[existingIndex], ...keepLineAnswers(next[existingIndex], line), id: next[existingIndex].id || line.id };
   });
   return next;
 }

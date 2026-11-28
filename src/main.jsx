@@ -289,7 +289,7 @@ import {
   resolveStocktakeImportReviewRow,
   stocktakeTemplateRows,
 } from "./domain/stocktakeImport.js";
-import { applyCountUnit, stocktakeCountUnitOptions, stocktakeLineUnitIssue, stocktakeLinesNeedingUnit } from "./domain/stocktakeCountUnit.js";
+import { COUNT_UNIT_ISSUES, applyCountUnit, applyPriceBasis, stocktakeCountUnitOptions, stocktakeLineUnitIssue, stocktakeLinesNeedingUnit } from "./domain/stocktakeCountUnit.js";
 import { createStocktakeProductIndex } from "./domain/stocktakeProductMatching.js";
 import { isActiveLabourRow } from "./domain/labourWeek.js";
 import { DIFFERENCE_KINDS, SETTINGS_MODULES, applyBrowserVersion, cloudFirstStorage, mergeDifferenceLists } from "./domain/cloudFirstLoad.js";
@@ -13811,7 +13811,7 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
     // a decision on each one. Saving progress keeps the lines as they are.
     const unitDecisions = finalise && !isManual ? stocktakeLinesNeedingUnit(sourceLines) : [];
     if (unitDecisions.length) {
-      setModal((current) => ({ ...current, reviewing: true, status: `Choose the unit counted for ${unitDecisions.length} line(s) marked below before finalising.` }));
+      setModal((current) => ({ ...current, reviewing: true, status: `${unitDecisions.length} line(s) marked below need an answer (unit counted, or case or item price) before finalising.` }));
       return;
     }
     const normalizedLines = sourceLines.map((line) => {
@@ -13878,6 +13878,12 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
   const updateReviewUnit = (lineId, countUnit) => setModal((current) => ({
     ...current,
     lines: current.lines.map((line) => (line.matchedProductId || line.id) === lineId ? applyCountUnit(line, countUnit) : line),
+  }));
+
+  // "Per case or per item?" answered here stays on this stocktake line; the product is not changed.
+  const updateReviewBasis = (lineId, basis) => setModal((current) => ({
+    ...current,
+    lines: current.lines.map((line) => (line.matchedProductId || line.id) === lineId ? applyPriceBasis(line, basis) : line),
   }));
 
   const updateReviewQuantity = (productId, value) => setModal((current) => ({
@@ -13961,11 +13967,21 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
                   <thead><tr><th>Product</th><th>Unit</th><th>Count</th><th>Price</th><th>Stock value</th><th></th></tr></thead>
                   <tbody>{modal.lines.map((line) => {
                     const unitIssue = stocktakeLineUnitIssue(line);
-                    const unitOptions = stocktakeCountUnitOptions(line).options;
+                    const unitChoice = stocktakeCountUnitOptions(line);
+                    const unitOptions = unitChoice.options;
+                    const basisIssue = unitIssue?.kind === COUNT_UNIT_ISSUES.CASE_OR_ITEM;
                     const lineKey = line.matchedProductId || line.id;
+                    const reading = unitChoice.reading;
+                    const linePackPrice = numberValue(line.packUnitCost, line.unitCost);
                     return <tr className={unitIssue ? "stocktake-unit-issue" : undefined} key={lineKey}>
                     <td data-label="Product"><strong>{line.productName}</strong>{line.packSize && <small> · {line.packSize}</small>}{unitIssue && <small className="stocktake-unit-warning">{unitIssue.message}</small>}</td>
-                    <td data-label="Unit">{unitIssue || unitOptions.length > 1
+                    <td data-label="Unit">{reading && <select aria-label={`${line.productName} price basis`} className="stocktake-basis-select" value={basisIssue ? "" : line.priceBasis || ""} onChange={(event) => updateReviewBasis(lineKey, event.target.value)}>
+                        {basisIssue && <option value="">{money(linePackPrice)} is for… (choose)</option>}
+                        <option value="case">{money(linePackPrice)} per case ({reading.count} x) · {money(linePackPrice / reading.caseQuantity)}/{reading.unit}</option>
+                        <option value="item">{money(linePackPrice)} per item · {money(linePackPrice / reading.itemQuantity)}/{reading.unit}</option>
+                      </select>}
+                      {line.priceBasisSource === "stocktake" && !basisIssue && <small className="stocktake-basis-note">Answered on this stocktake only</small>}
+                      {!basisIssue && (unitIssue || unitOptions.length > 1)
                       ? <select aria-label={`${line.productName} count unit`} value={unitIssue ? "" : line.countUnit} onChange={(event) => updateReviewUnit(lineKey, event.target.value)}>
                         {unitIssue && <option value="">{line.unit ? `${line.unit} (to check)` : "Choose unit"}</option>}
                         {unitOptions.map((option) => <option key={option.countUnit} value={option.countUnit}>{option.label} · {money(numberValue(line.packUnitCost, line.unitCost) / option.factor)}</option>)}

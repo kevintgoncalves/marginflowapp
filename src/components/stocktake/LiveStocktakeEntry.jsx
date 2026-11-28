@@ -120,6 +120,7 @@ export default function LiveStocktakeEntry({
                     {unitChoice.options.map((option) => <option key={option.countUnit} value={option.countUnit}>{option.label}</option>)}
                   </select></label>
                   : <div><span>Unit</span><strong>{displayUnit(selectedProduct)}</strong></div>}
+                {unitChoice?.basisPending && <small className="stocktake-unit-warning">Count in cases for now. Whether {selectedProduct.packSize} is priced per case or per item is asked in the final review.</small>}
                 {countedByProduct.has(selectedProduct.id) && <div className="current-count"><span>Current count</span><strong>{countedByProduct.get(selectedProduct.id).quantity}</strong></div>}
                 <label>Quantity<input inputMode="decimal" min="0" step="0.01" type="number" value={quantity} onChange={(event) => setQuantity(event.target.value)} onKeyDown={(event) => event.key === "Enter" && submitCount()} /></label>
                 <button disabled={!canEdit} onClick={submitCount} type="button"><Plus size={17} />{countedByProduct.has(selectedProduct.id) ? "Update count" : "Add count"}</button>

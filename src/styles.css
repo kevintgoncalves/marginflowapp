@@ -3462,6 +3462,18 @@ code {
   font-weight: 600;
 }
 
+.stocktake-review-table .stocktake-basis-select {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.stocktake-basis-note {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted, #667085);
+  font-size: 12px;
+}
+
 .stocktake-unit-issue td {
   background: color-mix(in srgb, var(--warning) 8%, transparent);
 }

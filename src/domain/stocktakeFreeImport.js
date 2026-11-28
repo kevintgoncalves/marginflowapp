@@ -12,6 +12,7 @@ import { parsePackSize } from "./productPackaging.js";
 import { normalizeProductName, productAliases, productTokens } from "./productMatching.js";
 import { costRecipe, upgradeRecipe } from "./recipeCosting.js";
 import { stocktakeEntryFromProduct } from "./stocktakeImport.js";
+import { keepLineAnswers, priceBasisForContent } from "./stocktakeCountUnit.js";
 
 export const FREE_IMPORT_STATUS = Object.freeze({
   CONFIRMED: "confirmed",
@@ -893,7 +894,9 @@ export function freeImportResult(rows = [], { products = [], department = "", pr
   const entries = [...byProduct.entries()].flatMap(([productId, group]) => {
     const product = products.find((candidate) => candidate.id === productId);
     if (!product) return [];
-    const entry = stocktakeEntryFromProduct(product, round(group.packs, 4), { department, rowNumber: group.rows[0].rowNumber, source: "external_import" });
+    // Packs are counted in the unit the price was read as (a whole case or one item).
+    const priceBasis = priceBasisForContent(product.packSize || "", group.rows[0].conversion?.content) || null;
+    const entry = stocktakeEntryFromProduct(product, round(group.packs, 4), { department, rowNumber: group.rows[0].rowNumber, source: "external_import", priceBasis });
     return [{
       ...entry,
       importedFrom: group.rows.map((row) => `${row.productText} ${row.quantityText}${row.unitText && !/[a-z]/i.test(row.quantityText) ? ` ${row.unitText}` : ""}`.trim()),
@@ -1012,7 +1015,7 @@ export function mergeImportedCounts(existingLines = [], entries = [], importBatc
       };
       return;
     }
-    next[index] = { ...current, ...stamped, id: current.id || entry.id };
+    next[index] = { ...current, ...keepLineAnswers(current, stamped), id: current.id || entry.id };
   });
   return next;
 }
