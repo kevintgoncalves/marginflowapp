@@ -32,6 +32,7 @@ import { potEntriesForRange, potEntriesFromSales, schemeForDate, shareTronc, tro
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createScopedStorage, createWorkspacePersistence, legacyBrowserExport, legacyBrowserKeys, removeExportedLegacyBrowserData } from "./lib/workspaceStorage.js";
 import * as pdfjsLib from "pdfjs-dist";
+import { layoutTextFromItems } from "./domain/pdfLayoutText.js";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { createRoot } from "react-dom/client";
 import marginflowLogo from "./assets/marginflow-logo.png";
@@ -532,6 +533,9 @@ const defaultAiSettings = {
   autoMatchConfidenceThreshold: 90,
   requireManualApprovalBelowThreshold: true,
   productMatchingSensitivity: "Medium",
+  // Batch reading sends only the page text for PDFs that have text. When on, the original PDF goes
+  // with it so the AI can check the layout (more accurate, more tokens per invoice). Off by default.
+  attachOriginalPdfToAi: false,
 };
 
 const appModes = ["Work Edition: Non-AI", "Pro Edition: AI optional"];
@@ -1936,6 +1940,7 @@ function reviewReasonText(reason = "", documentType = PURCHASING_DOCUMENT_TYPES.
     missing_department: "Select a department",
     invoice_total_mismatch: `${documentLabel} total does not match the sum of its lines`,
     invoice_subtotal_mismatch: `${documentLabel} subtotal does not match the sum of its lines`,
+    lines_do_not_add_up: `The lines do not add up to the printed ${documentLabel.toLowerCase()} total: check quantities and prices before importing`,
     vat_mismatch: "VAT does not reconcile",
     duplicate_invoice_number: "Document number may already exist",
     missing_document_type: "Choose the document type",
@@ -2366,7 +2371,8 @@ async function extractPdfPages(file, { renderSparsePages = true } = {}) {
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
     const page = await pdf.getPage(pageNumber);
     const content = await page.getTextContent();
-    const text = content.items.map((item) => item.str).join(" ");
+    // Rows and columns as printed (pdf.js item order is not reading order).
+    const text = layoutTextFromItems(content.items);
     const sparseText = text.replace(/\s+/g, " ").trim().length < 80;
     pages.push({
       sourceFileId: invoiceUploadFileKey(file),
@@ -2586,6 +2592,15 @@ function preferredInvoiceDateForSupplier(supplier = "", invoiceText = "", fallba
     if (deliveryDate) return deliveryDate;
   }
   return fallbackDate || today();
+}
+
+// Original PDFs of a batch document for the AI, when the setting is on (at most 3 MB in all, so
+// the request stays under the 4 MB limit).
+async function originalPdfsForAi(files = []) {
+  const pdfs = Array.from(files || []).filter(isPdfInvoiceFile);
+  const total = pdfs.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+  if (!pdfs.length || total > 3 * 1024 * 1024) return [];
+  return Promise.all(pdfs.map(fileToInvoiceInput));
 }
 
 async function invoiceFilesForAi(files) {
@@ -8448,9 +8463,10 @@ function Invoices({
       if (!document.invoiceText && !document.files?.length) {
         throw new Error("No readable invoice text or image was found for this document.");
       }
+      const pageFiles = document.files || [];
       const extraction = await extractInvoiceDraftFromAi({
         invoiceText: document.invoiceText,
-        aiFiles: document.files || [],
+        aiFiles: pageFiles.length || !aiSettings.attachOriginalPdfToAi ? pageFiles : await originalPdfsForAi(document.originalFiles),
         baseDraft: {
           ...emptyInvoiceDraft(),
           supplier: draft.supplier || "",
@@ -17252,6 +17268,7 @@ function SettingsPanel({
           <CheckboxField checked={aiSettings.enableAiProductMatching} label="Enable AI product matching" onChange={(value) => updateAi("enableAiProductMatching", value)} />
           <Field label="Auto-match confidence threshold" type="number" value={aiSettings.autoMatchConfidenceThreshold} onChange={(value) => updateAi("autoMatchConfidenceThreshold", numberValue(value))} />
           <CheckboxField checked={aiSettings.requireManualApprovalBelowThreshold} label="Require manual approval below threshold" onChange={(value) => updateAi("requireManualApprovalBelowThreshold", value)} />
+          <CheckboxField checked={Boolean(aiSettings.attachOriginalPdfToAi)} label="Batch reading: send the original PDF with its text (more accurate, costs more per invoice)" onChange={(value) => updateAi("attachOriginalPdfToAi", value)} />
           <label>Product matching sensitivity<select value={aiSettings.productMatchingSensitivity} onChange={(event) => updateAi("productMatchingSensitivity", event.target.value)}><option>Low</option><option>Medium</option><option>High</option></select></label>
         </div>
       </Panel>
