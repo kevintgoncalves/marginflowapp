@@ -293,7 +293,20 @@ function normalizeInvoice(invoice, sourceText, {
   const documentType = normalizeDocumentType(inferredDocumentType, { allowUnknown: true });
   const creditReason = normalizeCreditReason(invoice.credit_reason || invoice.creditReason || inferCreditReasonFromText(sourceText));
   const inventoryEffect = normalizeInventoryEffect(invoice.inventory_effect || invoice.inventoryEffect, defaultInventoryEffectForCreditReason(creditReason));
-  const lines = Array.isArray(invoice.lines) ? invoice.lines : [];
+  const extractedLines = Array.isArray(invoice.lines) ? invoice.lines : [];
+  const extractedAdjustments = Array.isArray(invoice.adjustments) ? invoice.adjustments : [];
+  // A document whose only content is a charge (an Albion "Fuel Surcharge" invoice) comes back with
+  // the charge as an adjustment and no lines. Read it as charge lines instead of refusing it.
+  const chargeOnly = !extractedLines.length && extractedAdjustments.some((adjustment) => asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0) > 0);
+  const lines = chargeOnly
+    ? extractedAdjustments
+      .filter((adjustment) => asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0) > 0)
+      .map((adjustment) => {
+        const amount = asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0);
+        const description = asString(adjustment.description || adjustment.label, "Invoice charge");
+        return { productName: description, rawDescription: description, quantity: 1, unitCost: amount, lineTotal: amount, lineType: "charge", confidence: 0.9 };
+      })
+    : extractedLines;
 
   const normalizedLines = lines
     .map((extractedLine) => {
@@ -357,6 +370,7 @@ function normalizeInvoice(invoice, sourceText, {
         ...match,
         ...(line.conversionRule?.source === "cases_splits" ? { conversionRule: line.conversionRule } : {}),
         ...(line.lineStatus ? { lineStatus: line.lineStatus, status: line.status } : {}),
+        ...(extractedLine.lineType ? { lineType: extractedLine.lineType } : {}),
         productResolution,
         productMatchSource: matchSource,
         matchStatus: match.matchedProductId
@@ -393,7 +407,7 @@ function normalizeInvoice(invoice, sourceText, {
     gross_total: absoluteNullableNumber(invoice.gross_total ?? invoice.invoiceTotal ?? invoice.total),
     additionalCharges: Math.abs(asNumber(invoice.additionalCharges ?? invoice.handlingCharge ?? invoice.deliveryCharge ?? invoice.carriageCharge ?? invoice.serviceCharge, 0)),
     additionalChargesDescription: asString(invoice.additionalChargesDescription || invoice.handlingChargeDescription || invoice.deliveryChargeDescription || ""),
-    adjustments: Array.isArray(invoice.adjustments) ? invoice.adjustments.map((adjustment) => ({
+    adjustments: Array.isArray(invoice.adjustments) ? invoice.adjustments.filter((adjustment) => !chargeOnly || asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0) <= 0).map((adjustment) => ({
       type: asString(adjustment.type, "other").toLowerCase().replace(/[\s-]+/g, "_"),
       description: asString(adjustment.description || adjustment.label, "Invoice adjustment"),
       amount: asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0),
