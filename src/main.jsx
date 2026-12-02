@@ -292,8 +292,7 @@ import {
   detectStocktakeImportMode,
   parseStocktakeImportRows,
   resolveStocktakeImportReviewRow,
-  stocktakeTemplateRows,
-} from "./domain/stocktakeImport.js";
+  stocktakeTemplateRows, productCreationFormFromSeed } from "./domain/stocktakeImport.js";
 import { COUNT_UNIT_ISSUES, applyCountUnit, applyPriceBasis, stocktakeCountUnitOptions, stocktakeLineUnitIssue, stocktakeLinesNeedingUnit } from "./domain/stocktakeCountUnit.js";
 import { createStocktakeProductIndex } from "./domain/stocktakeProductMatching.js";
 import { isActiveLabourRow } from "./domain/labourWeek.js";
@@ -13854,16 +13853,7 @@ function Stocktake({ companyName = "MarginFlow", companyScope = {}, currency = "
       source,
       rowId: seed.id || "",
       duplicates: [],
-      form: {
-        name: seed.name || seed.productName || "",
-        supplier: visibleSuppliers[0]?.name || "",
-        unit: seed.unit || "",
-        packSize: seed.packSize || "",
-        quantity: 1,
-        unitCost: 0,
-        department: seed.department || modal?.department || defaultDepartment,
-        aliases: "",
-      },
+      form: productCreationFormFromSeed(seed, { supplier: visibleSuppliers[0]?.name || "", department: modal?.department || defaultDepartment }),
     });
   };
 

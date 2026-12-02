@@ -217,7 +217,7 @@ export default function StocktakeFreeImportReview({
                 <div className="row-actions stocktake-free-actions">
                   {!row.ignored && row.target && !row.confirmed && !row.needsConversion && !row.basisPending && <button className="ghost mini-button" onClick={() => onRowsChange(acceptFreeImportRow(reviewRows, row.id))} type="button"><Check size={14} />Confirm</button>}
                   {!row.ignored && row.status !== FREE_IMPORT_STATUS.INVALID && <button className="ghost mini-button" onClick={() => setSearchingId(row.id)} type="button"><Search size={14} />{row.target ? "Change" : "Link"}</button>}
-                  {!row.ignored && !row.target && row.status !== FREE_IMPORT_STATUS.INVALID && <button className="ghost mini-button" onClick={() => onCreateProduct({ id: row.id, productName: row.cleanedName || row.productText })} type="button"><Plus size={14} />Create</button>}
+                  {!row.ignored && !row.target && row.status !== FREE_IMPORT_STATUS.INVALID && <button className="ghost mini-button" onClick={() => onCreateProduct({ id: row.id, productName: row.cleanedName || row.productText, unitText: row.unitText, sourceUnitCost: row.sourceUnitCost })} type="button"><Plus size={14} />Create</button>}
                   {!row.ignored && <button className="ghost mini-button" onClick={() => onRowsChange(ignoreFreeImportRow(reviewRows, row.id))} type="button"><X size={14} />Ignore</button>}
                   {row.ignored && <button className="ghost mini-button" onClick={() => onRowsChange(ignoreFreeImportRow(reviewRows, row.id, false))} type="button">Restore</button>}
                 </div>

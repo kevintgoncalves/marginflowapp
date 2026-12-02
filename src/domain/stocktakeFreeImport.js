@@ -12,7 +12,7 @@ import { parsePackSize } from "./productPackaging.js";
 import { normalizeProductName, productAliases, productTokens } from "./productMatching.js";
 import { costRecipe, upgradeRecipe } from "./recipeCosting.js";
 import { stocktakeEntryFromProduct } from "./stocktakeImport.js";
-import { keepLineAnswers, priceBasisForContent } from "./stocktakeCountUnit.js";
+import { keepLineAnswers, priceBasisForContent, priceIsPerCaseByUnit } from "./stocktakeCountUnit.js";
 
 export const FREE_IMPORT_STATUS = Object.freeze({
   CONFIRMED: "confirmed",
@@ -261,6 +261,7 @@ export function productPackContent(product = {}, { basisAnswers = null } = {}) {
   if (reading) {
     const item = { quantity: reading.itemQuantity, base: reading.unit, items: 1, basis: "item", reading };
     const whole = { quantity: reading.caseQuantity, base: reading.unit, items: reading.count, basis: "case", reading };
+    if (priceIsPerCaseByUnit(product)) return { ...whole, source: "unit" };
     const unitCost = numberValue(product.unitCost);
     const normalizedCost = numberValue(product.normalizedCost);
     if (unitCost > 0 && normalizedCost > 0 && String(product.normalizedUnit || "").toLowerCase() === reading.unit && !product.conversionReviewRequired
@@ -605,6 +606,7 @@ function withValuation(row, target, options = {}) {
 const PRODUCT_HEADERS = ["product", "products", "productname", "name", "item", "items", "description", "ingredient"];
 const QUANTITY_HEADERS = ["qty", "quantity", "count", "stock", "stockquantity", "amount", "total"];
 const UNIT_HEADERS = ["uni", "unit", "units", "uom", "unitofmeasure", "qtyunit", "quantityunit", "measure", "un", "und"];
+const COST_HEADERS = ["cost", "unitcost", "costprice", "price", "unitprice", "priceperunit", "costperunit", "packcost", "packprice"];
 
 function cellText(value) {
   return value === null || value === undefined ? "" : String(value).trim();
@@ -617,10 +619,11 @@ export function detectFreeImportLayout(rows = []) {
     const quantity = headers.findIndex((header) => QUANTITY_HEADERS.includes(header));
     if (product >= 0 && quantity >= 0) {
       const unit = headers.findIndex((header, index) => index !== quantity && UNIT_HEADERS.includes(header));
-      return { headerRow: rowIndex, product, quantity, unit };
+      const cost = headers.findIndex((header) => COST_HEADERS.includes(header));
+      return { headerRow: rowIndex, product, quantity, unit, cost };
     }
   }
-  return { headerRow: -1, product: 0, quantity: 1, unit: 2 };
+  return { headerRow: -1, product: 0, quantity: 1, unit: 2, cost: -1 };
 }
 
 const MONEY_IN_TEXT = /£\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*£/;
@@ -707,6 +710,9 @@ export function parseFreeStocktakeImport(rawRows = [], {
     }
     const unitText = count.unitText || cellText(cells[layout.unit]);
     const base = { id: `free-row-${rowNumber}`, rowNumber, productText, quantityText: cellText(cells[layout.quantity]), unitText };
+    // A cost column in the file is kept on the row to start "Create product"; it does not value the row.
+    const fileCost = layout.cost >= 0 ? moneyValue(cells[layout.cost]) : null;
+    if (fileCost !== null && fileCost >= 0) base.sourceUnitCost = fileCost;
     if (!count.hasCount) {
       if (count.invalid) reviewRows.push({ ...base, quantity: null, status: FREE_IMPORT_STATUS.INVALID, confirmed: false, warnings: ["The quantity is not a number."] });
       else blankRows += 1;
