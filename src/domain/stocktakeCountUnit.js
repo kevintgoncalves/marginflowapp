@@ -27,6 +27,13 @@ export const PRICE_BASES = Object.freeze({ CASE: "case", ITEM: "item" });
 
 const near = (a, b) => Math.abs(Number(a) - Number(b)) <= Math.max(1e-6, Math.abs(Number(b)) * 0.01);
 
+// A product whose own unit is a case (or box, crate, tray, outer) is priced per case: its unit
+// says what its price is for, so the case-or-item question is not asked.
+const CASE_UNIT_WORDS = new Set(["case", "cases", "cs", "box", "boxes", "bx", "crate", "crates", "tray", "trays", "outer", "outers"]);
+export function priceIsPerCaseByUnit(product = {}) {
+  return CASE_UNIT_WORDS.has(String(product.unit || product.unitOfMeasure || "").trim().toLowerCase());
+}
+
 // For an "N x size" product: { basis: "case" | "item" | "", source }, or null for other packs.
 export function multipackPriceBasis(product = {}) {
   const pack = product.packSize || "";
@@ -35,6 +42,7 @@ export function multipackPriceBasis(product = {}) {
   const answer = articleAnswer(product, { supplier: product.supplier || "", code: product.supplierProductCode || "", pack });
   const basis = answerBasis(answer, reading);
   if (basis === "case" || basis === "item") return { basis, source: "confirmed" };
+  if (priceIsPerCaseByUnit(product)) return { basis: "case", source: "unit" };
   // The invoice price already converted per kg with the item reading.
   const unitCost = numberValue(product.unitCost);
   const normalizedCost = numberValue(product.normalizedCost);

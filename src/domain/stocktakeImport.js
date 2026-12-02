@@ -93,6 +93,24 @@ export function stocktakeEntryFromProduct(product = {}, quantity = null, {
   };
 }
 
+// The "Create product" form started from an import row (template or free import) or a live search:
+// the row's name, unit, pack and cost, so a cost given in the file is not lost.
+export function productCreationFormFromSeed(seed = {}, { supplier = "", department = "" } = {}) {
+  const raw = String(seed.sourceUnitCost ?? seed.unitCost ?? "").replace(/[£\s]/g, "");
+  const costText = /^\d+,\d{1,2}$/.test(raw) ? raw.replace(",", ".") : raw.replace(/,/g, "");
+  const cost = /^\d+(?:\.\d+)?$/.test(costText) ? Number(costText) : 0;
+  return {
+    name: seed.name || seed.productName || "",
+    supplier,
+    unit: seed.unit || seed.unitText || "",
+    packSize: seed.packSize || "",
+    quantity: 1,
+    unitCost: cost,
+    department: seed.department || department,
+    aliases: "",
+  };
+}
+
 export function matchStocktakeImportProduct(products = [], row = {}) {
   const match = matchStocktakeProduct(row, products);
   return match.confirmed ? match.product : null;
