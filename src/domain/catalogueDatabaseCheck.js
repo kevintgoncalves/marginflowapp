@@ -6,6 +6,7 @@
 // These helpers compare the two and add database-only products to the catalogue. They only ever
 // append: nothing in the catalogue is changed, archived or removed, and the database is not written.
 import { numberValue } from "./numberUtils.js";
+import { findProductDuplicateCandidates } from "./productMatching.js";
 
 const text = (value) => String(value ?? "").trim();
 
@@ -171,4 +172,19 @@ export function adoptServerProductIds(catalogue = [], changes = [], { now = new 
     adopted.push({ from, to });
   });
   return { products: adopted.length ? products : catalogue, adopted };
+}
+
+// "Link to existing": active catalogue products whose name is like the database product, best
+// first. Only suggestions: any other catalogue product can still be chosen.
+export function existingProductChoices(catalogue = [], row = {}, { limit = 5, threshold = 0.45 } = {}) {
+  const active = catalogue.filter((product) => product?.id && productIsActive(product) && String(product.id) !== String(row.id));
+  return findProductDuplicateCandidates(active, productFromDatabaseRow(row), { threshold })
+    .slice(0, limit)
+    .map((entry) => entry.product);
+}
+
+// The snapshot with the database product appended to the catalogue (when it is not there yet),
+// so it can be merged into the chosen product in the same save.
+export function linkedDatabaseProductSnapshot(snapshot = {}, row = {}, { now = new Date().toISOString() } = {}) {
+  return { ...snapshot, products: addDatabaseProductsToCatalogue(snapshot.products || [], [row], { ids: [row.id], now }).products };
 }

@@ -160,3 +160,29 @@ test("a product missing everywhere, or a failed read, gives a message and no pro
   assert.equal(failed.product, null);
   assert.match(failed.error, /network down.*not changed/);
 });
+
+// ---------- "Link to existing": a database-only product merged into a catalogue product ----------
+import { existingProductChoices, linkedDatabaseProductSnapshot } from "./catalogueDatabaseCheck.js";
+
+test("link: catalogue products most like the database product are offered first, active ones only", () => {
+  const catalogue = [
+    { id: id(1), name: "Chestnut Mushrooms", packSize: "2.5kg", active: true },
+    { id: id(2), name: "Button Mushrooms", packSize: "2.5kg", active: true },
+    { id: id(3), name: "Chestnut Mushroom old", packSize: "2.5kg", active: false, mergedIntoProductId: id(1) },
+    { id: id(4), name: "Milk", packSize: "2L", active: true },
+  ];
+  const choices = existingProductChoices(catalogue, row(id(9), "Chestnut Mushroom", { pack_size: "2.5kg" }));
+  assert.equal(choices[0].id, id(1));
+  assert.ok(!choices.some((product) => product.id === id(3)));
+  assert.ok(!choices.some((product) => product.id === id(4)));
+});
+
+test("link: the database product is added to the snapshot once, then merged like any duplicate", () => {
+  const snapshot = { products: [{ id: id(1), name: "Chestnut Mushrooms", active: true }], supplierProductMappings: [] };
+  const databaseRow = row(id(9), "Chestnut Mushroom");
+  const once = linkedDatabaseProductSnapshot(snapshot, databaseRow, { now: "2026-12-02T00:00:00Z" });
+  assert.deepEqual(once.products.map((product) => product.id), [id(1), id(9)]);
+  assert.equal(once.supplierProductMappings, snapshot.supplierProductMappings);
+  // Again on a snapshot that already has it (e.g. after reading the cloud again): not duplicated.
+  assert.equal(linkedDatabaseProductSnapshot(once, databaseRow).products.length, 2);
+});

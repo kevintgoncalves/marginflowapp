@@ -3796,6 +3796,60 @@ code {
   background: transparent;
 }
 
+.catalogue-link-row td {
+  white-space: normal;
+}
+
+.catalogue-link {
+  display: grid;
+  gap: 8px;
+  max-width: 640px;
+  padding: 6px 0;
+}
+
+.catalogue-link-choices {
+  display: grid;
+  gap: 6px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.catalogue-link-choices > label {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: #f8f7f4;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.catalogue-link-choices input {
+  width: 16px;
+  min-width: 0;
+  height: 16px;
+  margin: 0;
+}
+
+.catalogue-link-choices > label.keep {
+  border-color: var(--data-accent);
+  background: #fff;
+}
+
+.catalogue-link-choices strong,
+.catalogue-link-choices small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.catalogue-link-choices small {
+  margin-top: 3px;
+  color: var(--text-muted);
+}
+
 .merge-suggestion-list {
   display: grid;
   gap: 10px;

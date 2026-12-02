@@ -2,7 +2,7 @@ import { learnedDepartment } from './domain/supplierDepartments.js';
 import { completeInvoiceSaveLearning, invoiceSaveFailureMessage } from './domain/invoiceSaveCompletion.js';
 import { resolveLearningCatalogue } from './lib/learningCatalogue.js';
 import { loadDatabaseProduct, loadDatabaseProducts } from './lib/catalogueDatabaseRepository.js';
-import { addDatabaseProductsToCatalogue, adoptServerProductIds, compareCatalogueWithDatabase, productForExistingChoice } from './domain/catalogueDatabaseCheck.js';
+import { addDatabaseProductsToCatalogue, adoptServerProductIds, compareCatalogueWithDatabase, linkedDatabaseProductSnapshot, productForExistingChoice } from './domain/catalogueDatabaseCheck.js';
 import { PURCHASE_UNITS, purchaseDetails, purchaseDetailsForProduct } from './domain/purchaseUnits.js';
 import DataTable from "./components/DataTable.jsx";
 import InvoiceBrowser from "./components/InvoiceBrowser.jsx";
@@ -5644,6 +5644,12 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
     if (added.length) setProducts((current) => addDatabaseProductsToCatalogue(current, rows, { ids: added }).products);
     return added.length;
   };
+  // "Link to existing": the database-only product is added and merged into the chosen product.
+  const linkDatabaseProduct = async (row, keepProductId) => {
+    const analysis = await mergeDuplicateProducts({ keepProductId, mergeProductIds: [row.id], databaseRow: row });
+    refreshCatalogueDbCheck().catch(() => null);
+    return analysis;
+  };
   const catalogueMissingCount = useMemo(() => (catalogueDbCheck.rows ? compareCatalogueWithDatabase(products, catalogueDbCheck.rows).databaseOnly.length : 0), [catalogueDbCheck.rows, products]);
   useEffect(() => {
     if (!cloudEnabled || readOnly || !confirmedInvoicesLoaded || catalogueDbCheck.rows || catalogueDbCheck.loading || catalogueDbCheck.error) return;
@@ -6200,9 +6206,11 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
     setDeleteConfirmation(null);
   };
 
-  const mergeDuplicateProducts = async ({ keepProductId, mergeProductIds }) => {
+  // databaseRow: a product only in the database ("Link to existing"); it is added to the catalogue
+  // and merged in the same save.
+  const mergeDuplicateProducts = async ({ keepProductId, mergeProductIds, databaseRow = null }) => {
     const companyId = cloudScope.companyId || "";
-    const apply = (base) => applyProductMergeToSnapshot(base, { companyId, keepProductId, mergeProductIds });
+    const apply = (base) => applyProductMergeToSnapshot(databaseRow ? linkedDatabaseProductSnapshot(base, databaseRow) : base, { companyId, keepProductId, mergeProductIds });
     const commitMerge = (snapshot) => {
       setProducts(snapshot.products);
       setSupplierProductMappings(snapshot.supplierProductMappings);
@@ -7439,7 +7447,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
           />
         )}
         {active === "settings" && settingsSection === "backup" && !readOnly && browserDifferences.length > 0 && <BrowserDifferencesPanel differences={browserDifferences} onExport={exportBrowserDifferences} onKeepCloud={keepCloudVersion} onUseBrowser={useBrowserVersion} stored={browserDifferencesStored} />}
-        {active === "settings" && settingsSection === "backup" && cloudEnabled && !readOnly && <CatalogueDatabasePanel check={catalogueDbCheck} cloudStatus={cloudStatus} canEdit={Boolean(permissionsByPage.products?.canEdit || permissionsByPage.products?.canAdd)} onAdd={addDatabaseProductsToApp} onRefresh={() => refreshCatalogueDbCheck().catch(() => null)} products={products} />}
+        {active === "settings" && settingsSection === "backup" && cloudEnabled && !readOnly && <CatalogueDatabasePanel check={catalogueDbCheck} cloudStatus={cloudStatus} canEdit={Boolean(permissionsByPage.products?.canEdit || permissionsByPage.products?.canAdd)} canMerge={Boolean(permissionsByPage.products?.canEdit && permissionsByPage.products?.canDelete)} onAdd={addDatabaseProductsToApp} onLink={linkDatabaseProduct} onRefresh={() => refreshCatalogueDbCheck().catch(() => null)} products={products} />}
         {active === "settings" && settingsSection === "backup" && cloudEnabled && !readOnly && permissionsByPage.invoices?.canEdit && <PendingRecoveryPanel client={supabase} scope={cloudScope} working={invoices} download={downloadJsonFile} onStage={rows => setInvoices(current => {
           const pendingIds = new Set(current.filter(r => ["pending_sync", "sync_failed", "local_only"].includes(r.syncStatus)).map(r => r.id));
           return rows.reduce((next, row) => pendingIds.has(row.id) ? next : upsertInvoiceInCollection(next, { ...row, syncRetryBlocked: true, nextSyncAttemptAt: "" }), current);
