@@ -1,7 +1,8 @@
-import { invoiceUnitCostFromExtraction, normalizeExtractedLineQuantities } from "../src/domain/invoiceParsing.js";
+import { invoiceUnitCostFromExtraction, normalizeExtractedLineQuantities, quantityFromSourceText } from "../src/domain/invoiceParsing.js";
 import { matchInvoiceLineToExistingProduct } from "../src/domain/invoiceProductMatching.js";
 import { PRODUCT_RESOLUTION_MODES, canonicalProductMatchSource } from "../src/domain/invoiceProductResolution.js";
 import { extractionQualityScore, fallbackReasonsForExtraction, validateInvoiceExtraction } from "../src/domain/invoiceValidation.js";
+import { albionInvoiceDate, layoutReadingAddsUp, readInvoiceFromLayoutText } from "../src/domain/supplierLayoutReaders.js";
 import {
   PURCHASING_DOCUMENT_TYPES,
   defaultInventoryEffectForCreditReason,
@@ -248,6 +249,9 @@ function inferAlbionDeliveryDate(text = "") {
 
 function preferredInvoiceDate(supplier, sourceText, fallbackDate = "") {
   if (/albion/i.test(`${supplier} ${sourceText}`)) {
+    // Invoices print "Invoice Date" next to "Due Date" (+7 days): the invoice date wins.
+    const invoiceDate = albionInvoiceDate(sourceText);
+    if (invoiceDate) return invoiceDate;
     const deliveryDate = inferAlbionDeliveryDate(sourceText);
     if (deliveryDate) return deliveryDate;
   }
@@ -293,7 +297,20 @@ function normalizeInvoice(invoice, sourceText, {
   const documentType = normalizeDocumentType(inferredDocumentType, { allowUnknown: true });
   const creditReason = normalizeCreditReason(invoice.credit_reason || invoice.creditReason || inferCreditReasonFromText(sourceText));
   const inventoryEffect = normalizeInventoryEffect(invoice.inventory_effect || invoice.inventoryEffect, defaultInventoryEffectForCreditReason(creditReason));
-  const lines = Array.isArray(invoice.lines) ? invoice.lines : [];
+  const extractedLines = Array.isArray(invoice.lines) ? invoice.lines : [];
+  const extractedAdjustments = Array.isArray(invoice.adjustments) ? invoice.adjustments : [];
+  // A document whose only content is a charge (an Albion "Fuel Surcharge" invoice) comes back with
+  // the charge as an adjustment and no lines. Read it as charge lines instead of refusing it.
+  const chargeOnly = !extractedLines.length && extractedAdjustments.some((adjustment) => asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0) > 0);
+  const lines = chargeOnly
+    ? extractedAdjustments
+      .filter((adjustment) => asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0) > 0)
+      .map((adjustment) => {
+        const amount = asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0);
+        const description = asString(adjustment.description || adjustment.label, "Invoice charge");
+        return { productName: description, rawDescription: description, quantity: 1, unitCost: amount, lineTotal: amount, lineType: "charge", confidence: 0.9 };
+      })
+    : extractedLines;
 
   const normalizedLines = lines
     .map((extractedLine) => {
@@ -304,7 +321,10 @@ function normalizeInvoice(invoice, sourceText, {
         lineTotal: asNumber(extractedLine.lineTotal, asNumber(extractedLine.quantity, 1) * asNumber(extractedLine.unitCost, 0)),
         casePrice: asNumber(extractedLine.casePrice, 0),
       });
-      const line = received;
+      // A weight or count line read as "1 x total": take the printed quantity and price back
+      // from the product's row on the page when exactly one reading fits.
+      const recovered = received.lineStatus ? null : quantityFromSourceText(received, sourceText);
+      const line = recovered ? { ...received, ...recovered, quantityRecoveredFromText: true } : received;
       const quantity = asNumber(line.quantity, 1);
       const rawUnitCost = asNumber(line.unitCost, 0);
       const lineTotal = asNumber(line.lineTotal, quantity * rawUnitCost);
@@ -357,6 +377,7 @@ function normalizeInvoice(invoice, sourceText, {
         ...match,
         ...(line.conversionRule?.source === "cases_splits" ? { conversionRule: line.conversionRule } : {}),
         ...(line.lineStatus ? { lineStatus: line.lineStatus, status: line.status } : {}),
+        ...(extractedLine.lineType ? { lineType: extractedLine.lineType } : {}),
         productResolution,
         productMatchSource: matchSource,
         matchStatus: match.matchedProductId
@@ -393,7 +414,7 @@ function normalizeInvoice(invoice, sourceText, {
     gross_total: absoluteNullableNumber(invoice.gross_total ?? invoice.invoiceTotal ?? invoice.total),
     additionalCharges: Math.abs(asNumber(invoice.additionalCharges ?? invoice.handlingCharge ?? invoice.deliveryCharge ?? invoice.carriageCharge ?? invoice.serviceCharge, 0)),
     additionalChargesDescription: asString(invoice.additionalChargesDescription || invoice.handlingChargeDescription || invoice.deliveryChargeDescription || ""),
-    adjustments: Array.isArray(invoice.adjustments) ? invoice.adjustments.map((adjustment) => ({
+    adjustments: Array.isArray(invoice.adjustments) ? invoice.adjustments.filter((adjustment) => !chargeOnly || asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0) <= 0).map((adjustment) => ({
       type: asString(adjustment.type, "other").toLowerCase().replace(/[\s-]+/g, "_"),
       description: asString(adjustment.description || adjustment.label, "Invoice adjustment"),
       amount: asNumber(adjustment.amount ?? adjustment.value ?? adjustment.total, 0),
@@ -610,7 +631,9 @@ Supplier-specific guidance:
 - For every other supplier return casePrice, cases and splits as 0.
 - Direct Seafoods rows have Qty, a weight in KG, a price per KG and a Value. For items priced per KG return quantity = the KG weight and unitCost = the price per KG. A row whose Value is 0.00 or that says the product is not available: quantity 0 and lineTotal 0 (keep its printed price as unitCost).
 - Ashley James rows marked NOT AVAILABLE or with value 0.00: quantity 0 and lineTotal 0 (keep the printed price as unitCost).
-- Albion Fine Foods order pages contain both ORDER DATE and DELIVERY DATE. Use DELIVERY DATE as invoiceDate, never ORDER DATE or the browser print timestamp.
+- Albion Fine Foods invoices print "Invoice Date" next to "Due Date": invoiceDate is the Invoice Date, never the Due Date. Read every row of the table (Qty Del., Unit, Item Code, Item Description, Price, Line Total); quantity is Qty Del., which can be a weight such as 0.10 kg. Only Albion order pages (with ORDER DATE and DELIVERY DATE headings, no Invoice Date) use the DELIVERY DATE.
+- Direct Seafoods: document_number is the DOCUMENT NO. value, never OUR ORDER NO. or YOUR ORDER NO.
+- Weight-priced rows (KILO, KG, a decimal quantity): return the printed quantity and price per kg; never return quantity 1 with the line total as unitCost.
 - Products may have dates before them; ignore repeated dates unless it is the invoice date.
 
 Known suppliers in this MarginFlow database:
@@ -748,6 +771,31 @@ export async function handleReadInvoiceAi(event) {
   const attachedFiles = Array.isArray(payload.files) ? payload.files.map(aiFileContent).filter(Boolean) : [];
   if (!invoiceText && !attachedFiles.length) return json(400, { error: "Upload an invoice PDF/photo or provide invoice text" });
 
+  // Known supplier layouts are read from the page text without the AI, and kept only when their
+  // rows add up to the printed net to the penny. Anything else goes to the AI as before, and a
+  // layout reading that was off is flagged on the invoice for review.
+  const layoutRead = invoiceText ? readInvoiceFromLayoutText(invoiceText) : null;
+  let layoutTotalsDiffer = false;
+  if (layoutRead) {
+    const fromLayout = normalizeInvoice(layoutRead, invoiceText, {
+      products: payload.products || [],
+      supplierMappings: payload.supplierMappings || payload.supplier_product_mappings || [],
+      organisationId: payload.organisationId || payload.organizationId || payload.companyId || "",
+      locationId: payload.locationId || "",
+      modelUsed: `layout:${layoutRead.reader}`,
+    });
+    const addsUp = layoutReadingAddsUp(layoutRead)
+      && fromLayout.lines.length > 0
+      && !(fromLayout.invoiceReviewReasons || []).includes("lines_do_not_add_up")
+      && !(fromLayout.adjustments || []).some((adjustment) => adjustment.inferred);
+    layoutTotalsDiffer = !addsUp;
+    if (addsUp) {
+      safeLogInvoiceRun({ modelUsed: fromLayout.extractionModel, fallbackUsed: false, fallbackReason: "", processingDuration: 0, pageCount: 1, lineCount: fromLayout.lines.length, invoiceNeedsReview: fromLayout.invoiceNeedsReview });
+      return json(200, { ...fromLayout, extractionModel: `layout:${layoutRead.reader}`, fallbackModelUsed: false, fallbackReason: "", legacyCompatibilityUsed: false });
+    }
+    console.info("invoice_layout_reader_not_used", { reader: layoutRead.reader, line_count: fromLayout.lines.length });
+  }
+
   const claudeKey = anthropicKey();
   const openAiKey = apiKey();
   const provider = claudeKey ? "anthropic" : "openai";
@@ -843,6 +891,14 @@ export async function handleReadInvoiceAi(event) {
           invoiceReviewReasons: [...new Set([...(normalized.invoiceReviewReasons || []), "fallback_model_required"])],
         };
       }
+    }
+
+    if (layoutTotalsDiffer) {
+      normalized = {
+        ...normalized,
+        invoiceNeedsReview: true,
+        invoiceReviewReasons: [...new Set([...(normalized.invoiceReviewReasons || []), "layout_totals_differ"])],
+      };
     }
 
     normalized = {

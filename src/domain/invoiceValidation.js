@@ -38,7 +38,7 @@ const recalculatedLineReasons = new Set([
   "missing_department",
   "price_deviation",
 ]);
-const recalculatedInvoiceReasons = new Set(["invoice_total_mismatch", "invoice_subtotal_mismatch", "vat_mismatch", "unaccounted_invoice_charge"]);
+const recalculatedInvoiceReasons = new Set(["invoice_total_mismatch", "invoice_subtotal_mismatch", "vat_mismatch", "unaccounted_invoice_charge", "lines_do_not_add_up"]);
 const reducingAdjustmentTypes = new Set(["discount", "credit"]);
 const chargeAdjustmentTypes = new Set(["handling", "delivery", "carriage", "shipping", "service_charge", "other"]);
 const confirmedReviewResolutionStatuses = new Set(["confirmed_correct", "invoice_correct", "correct", "accepted"]);
@@ -57,8 +57,13 @@ export const REVIEW_REASON_SEVERITY = Object.freeze({
   missing_credit_treatment: "error",
   exact_product_duplicate: "error",
   supplier_code_product_conflict: "error",
+  // A document not yet saved whose lines do not add up to its printed totals: the reading is
+  // wrong somewhere (a column read as another), so it is never imported without a person.
+  lines_do_not_add_up: "error",
 
   low_extraction_confidence: "warning",
+  // A known supplier layout read off by more than 1p: the AI read it instead.
+  layout_totals_differ: "warning",
   price_deviation: "warning",
   invoice_total_mismatch: "warning",
   invoice_subtotal_mismatch: "warning",
@@ -87,6 +92,11 @@ export function highestReviewSeverity(reasons = []) {
 
 export function invoiceLineHasBlockingReview(line = {}) {
   return hasBlockingReviewReasons(line.reviewReasons || []);
+}
+
+// Saved in the database already: old differences stay warnings and are not newly blocked.
+function invoiceIsSaved(invoice = {}) {
+  return Boolean(invoice.relationalId || invoice.relational_id) || String(invoice.persistenceSource || "").startsWith("relational");
 }
 
 export function invoiceReviewMarkedCorrect(invoice = {}) {
@@ -442,6 +452,9 @@ export function validateInvoiceExtraction({
   if (reconciliation.inferredAdditionalCharges) addReason(invoiceReviewReasons, "unaccounted_invoice_charge");
   if (reconciliation.subtotalMismatch) addReason(invoiceReviewReasons, "invoice_subtotal_mismatch");
   if (reconciliation.totalMismatch) addReason(invoiceReviewReasons, "invoice_total_mismatch");
+  // The printed net total is the check when there is one (a gross total can differ by unread VAT).
+  const linesDoNotAddUp = reconciliation.printedSubtotal !== null ? reconciliation.subtotalMismatch : reconciliation.totalMismatch;
+  if (linesDoNotAddUp && !invoiceIsSaved(invoice)) addReason(invoiceReviewReasons, "lines_do_not_add_up");
 
   const reviewMarkedCorrect = invoiceReviewMarkedCorrect(invoice);
   const finalInvoiceReviewReasons = reviewMarkedCorrect ? [] : invoiceReviewReasons;

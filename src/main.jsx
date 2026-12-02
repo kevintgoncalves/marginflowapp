@@ -1,6 +1,8 @@
 import { learnedDepartment } from './domain/supplierDepartments.js';
 import { completeInvoiceSaveLearning, invoiceSaveFailureMessage } from './domain/invoiceSaveCompletion.js';
 import { resolveLearningCatalogue } from './lib/learningCatalogue.js';
+import { loadDatabaseProduct, loadDatabaseProducts } from './lib/catalogueDatabaseRepository.js';
+import { addDatabaseProductsToCatalogue, adoptServerProductIds, compareCatalogueWithDatabase, productForExistingChoice } from './domain/catalogueDatabaseCheck.js';
 import { PURCHASE_UNITS, purchaseDetails, purchaseDetailsForProduct } from './domain/purchaseUnits.js';
 import DataTable from "./components/DataTable.jsx";
 import InvoiceBrowser from "./components/InvoiceBrowser.jsx";
@@ -22,6 +24,7 @@ import WorkspaceNavigation from "./components/WorkspaceNavigation.jsx";
 import InteractiveChart from "./components/InteractiveChart.jsx";
 import InvoiceOriginals from "./components/InvoiceOriginals.jsx";
 import PendingRecoveryPanel from "./components/PendingRecoveryPanel.jsx";
+import CatalogueDatabasePanel from "./components/CatalogueDatabasePanel.jsx";
 import BrowserDifferencesPanel from "./components/BrowserDifferencesPanel.jsx";
 import LabourWeekGrid from "./components/LabourWeekGrid.jsx";
 import TroncSettings from "./components/TroncSettings.jsx";
@@ -32,6 +35,7 @@ import { potEntriesForRange, potEntriesFromSales, schemeForDate, shareTronc, tro
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createScopedStorage, createWorkspacePersistence, legacyBrowserExport, legacyBrowserKeys, removeExportedLegacyBrowserData } from "./lib/workspaceStorage.js";
 import * as pdfjsLib from "pdfjs-dist";
+import { layoutTextFromItems } from "./domain/pdfLayoutText.js";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { createRoot } from "react-dom/client";
 import marginflowLogo from "./assets/marginflow-logo.png";
@@ -170,6 +174,7 @@ import {
 } from "./domain/emergencyRecovery.js";
 import {
   invoiceCanRetrySyncAutomatically,
+  isCanonicalUuid,
   loadRelationalInvoiceDetails,
   loadRelationalInvoicePage,
   loadRelationalInvoiceCount,
@@ -532,6 +537,9 @@ const defaultAiSettings = {
   autoMatchConfidenceThreshold: 90,
   requireManualApprovalBelowThreshold: true,
   productMatchingSensitivity: "Medium",
+  // Batch reading sends only the page text for PDFs that have text. When on, the original PDF goes
+  // with it so the AI can check the layout (more accurate, more tokens per invoice). Off by default.
+  attachOriginalPdfToAi: false,
 };
 
 const appModes = ["Work Edition: Non-AI", "Pro Edition: AI optional"];
@@ -1936,6 +1944,8 @@ function reviewReasonText(reason = "", documentType = PURCHASING_DOCUMENT_TYPES.
     missing_department: "Select a department",
     invoice_total_mismatch: `${documentLabel} total does not match the sum of its lines`,
     invoice_subtotal_mismatch: `${documentLabel} subtotal does not match the sum of its lines`,
+    lines_do_not_add_up: `The lines do not add up to the printed ${documentLabel.toLowerCase()} total: check quantities and prices before importing`,
+    layout_totals_differ: "The supplier layout did not add up to the printed net to the penny, so the AI read this invoice: check every line and any adjustment before importing",
     vat_mismatch: "VAT does not reconcile",
     duplicate_invoice_number: "Document number may already exist",
     missing_document_type: "Choose the document type",
@@ -2366,7 +2376,8 @@ async function extractPdfPages(file, { renderSparsePages = true } = {}) {
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
     const page = await pdf.getPage(pageNumber);
     const content = await page.getTextContent();
-    const text = content.items.map((item) => item.str).join(" ");
+    // Rows and columns as printed (pdf.js item order is not reading order).
+    const text = layoutTextFromItems(content.items);
     const sparseText = text.replace(/\s+/g, " ").trim().length < 80;
     pages.push({
       sourceFileId: invoiceUploadFileKey(file),
@@ -2586,6 +2597,15 @@ function preferredInvoiceDateForSupplier(supplier = "", invoiceText = "", fallba
     if (deliveryDate) return deliveryDate;
   }
   return fallbackDate || today();
+}
+
+// Original PDFs of a batch document for the AI, when the setting is on (at most 3 MB in all, so
+// the request stays under the 4 MB limit).
+async function originalPdfsForAi(files = []) {
+  const pdfs = Array.from(files || []).filter(isPdfInvoiceFile);
+  const total = pdfs.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+  if (!pdfs.length || total > 3 * 1024 * 1024) return [];
+  return Promise.all(pdfs.map(fileToInvoiceInput));
 }
 
 async function invoiceFilesForAi(files) {
@@ -3475,6 +3495,15 @@ function parseBackupValue(value, fallback = null) {
 
 function stringifyStorageValue(value) {
   return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+// A product suggested from the database (supplier learning) that the app catalogue does not have:
+// read it (read-only) so it can be added to the catalogue and used.
+function databaseProductLoader({ companyId = "", locationId = "" } = {}) {
+  return async (productId) => {
+    if (!supabase || !isCanonicalUuid(companyId || "")) return null;
+    return loadDatabaseProduct(supabase, { companyId, locationId: locationId || "" }, productId);
+  };
 }
 
 function cloudScopeForMembership(membership) {
@@ -5310,6 +5339,8 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
   const learningAutoRetryRef = useRef(false);
   const [learningError, setLearningError] = useState("");
   const [learningNotice, setLearningNotice] = useState("");
+  // Products in the database compared with the app catalogue (read-only; see catalogueDatabaseCheck).
+  const [catalogueDbCheck, setCatalogueDbCheck] = useState({ rows: null, loading: false, error: "", loadedAt: "" });
   const [draft, setDraft] = useState(() => (demoCaptureMode === "invoice-review" && demoInitialData?.invoiceReviewDraft ? demoInitialData.invoiceReviewDraft : emptyInvoiceDraft()));
   const [invoiceUploadRequest, setInvoiceUploadRequest] = useState(null);
   const [salesInputRequest, setSalesInputRequest] = useState(null);
@@ -5590,6 +5621,34 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
     () => Object.fromEntries(navItems.map((item) => [item.id, permissionsForPage(currentUser, item.id, departmentContextPages.includes(item.id) ? effectiveDepartment : "")])),
     [currentUser, effectiveDepartment],
   );
+  const refreshCatalogueDbCheck = async () => {
+    if (!cloudEnabled) return null;
+    setCatalogueDbCheck((current) => ({ ...current, loading: true, error: "" }));
+    try {
+      const rows = await loadDatabaseProducts(supabase, { companyId: cloudScope.companyId, locationId: cloudScope.locationId || "" });
+      setCatalogueDbCheck({ rows, loading: false, error: "", loadedAt: new Date().toISOString() });
+      return rows;
+    } catch (error) {
+      // A failed read keeps the previous result and is never shown as "nothing missing".
+      setCatalogueDbCheck((current) => ({ ...current, loading: false, error: error.message || "Unknown error" }));
+      throw error;
+    }
+  };
+  // Appends the database-only products (read again just before) to the catalogue.
+  const addDatabaseProductsToApp = async () => {
+    const rows = await refreshCatalogueDbCheck();
+    if (!rows) return 0;
+    const { added } = addDatabaseProductsToCatalogue(products, rows);
+    if (added.length) setProducts((current) => addDatabaseProductsToCatalogue(current, rows, { ids: added }).products);
+    return added.length;
+  };
+  const catalogueMissingCount = useMemo(() => (catalogueDbCheck.rows ? compareCatalogueWithDatabase(products, catalogueDbCheck.rows).databaseOnly.length : 0), [catalogueDbCheck.rows, products]);
+  useEffect(() => {
+    if (!cloudEnabled || readOnly || !confirmedInvoicesLoaded || catalogueDbCheck.rows || catalogueDbCheck.loading || catalogueDbCheck.error) return;
+    refreshCatalogueDbCheck().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudEnabled, readOnly, confirmedInvoicesLoaded, cloudScope.companyId]);
+
   const cloudSnapshot = useMemo(() => ({
     companySettings,
     financialSettings,
@@ -6452,6 +6511,14 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
     return { deleted: true };
   };
 
+  // The server stored a line under the product it already had: the catalogue adopts that id and
+  // keeps the app's product pointing to it, so the next invoice and "Use existing product" find it.
+  const adoptStoredProductIds = (persistence) => {
+    const changes = persistence?.result?.productIdChanges;
+    if (!Array.isArray(changes) || !changes.length) return;
+    setProducts((current) => adoptServerProductIds(current, changes).products);
+  };
+
   const persistInvoiceDocument = async (invoice, { forceUpdate = false, retry = false } = {}) => {
     // Older invoices opened from "View invoices" are not part of the in-memory working set
     // (only the latest page is loaded), so fall back to the opened cloud record itself.
@@ -6522,6 +6589,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
       setCloudError(`${result.error.message || "Invoice sync failed"} Cloud saving is not confirmed. Keep this page open and review pending invoices.`);
     } else if (result.persisted) {
       rememberCloudInvoice(result.invoice);
+      adoptStoredProductIds(result);
       if (result.invoice.supplierId) setSuppliers(current => current.map(supplier =>
         sameSupplierIdentity(supplier.name, result.invoice.supplier)
           ? {...supplier, relationalId:result.invoice.supplierId} : supplier));
@@ -6583,6 +6651,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
         });
         if (result.persisted) {
           rememberCloudInvoice(result.invoice);
+          adoptStoredProductIds(result);
           freshInvoices = upsertInvoiceInCollection(freshInvoices, result.invoice);
         }
         if (result.error) {
@@ -7147,6 +7216,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
             </div>
           )}
           {learningNotice && <p>{learningNotice}</p>}
+          {catalogueMissingCount > 0 && <p>{catalogueMissingCount} product(s) saved in the database are missing from the catalogue, so invoices cannot select them. <button type="button" onClick={() => setActive("settings", "backup")}>Check the catalogue</button></p>}
           {browserDifferences.length > 0 && <p>{browserDifferences.length} item(s) in this browser differ from the cloud. The cloud version is in use; choose for each one. <button type="button" onClick={() => setActive("settings", "backup")}>Review differences</button></p>}
           {!confirmedInvoicesLoaded && <p>{cloudError ? `Cloud data could not be loaded: ${cloudError}` : "Loading confirmed cloud records."} {cloudError && <button type="button" onClick={retryCloudSync}>Retry</button>}</p>}
           {reportLoadState.loading && <p>Loading the selected reporting period…</p>}
@@ -7299,6 +7369,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
           />
         )}
         {active === "settings" && settingsSection === "backup" && !readOnly && browserDifferences.length > 0 && <BrowserDifferencesPanel differences={browserDifferences} onExport={exportBrowserDifferences} onKeepCloud={keepCloudVersion} onUseBrowser={useBrowserVersion} stored={browserDifferencesStored} />}
+        {active === "settings" && settingsSection === "backup" && cloudEnabled && !readOnly && <CatalogueDatabasePanel check={catalogueDbCheck} cloudStatus={cloudStatus} canEdit={Boolean(permissionsByPage.products?.canEdit || permissionsByPage.products?.canAdd)} onAdd={addDatabaseProductsToApp} onRefresh={() => refreshCatalogueDbCheck().catch(() => null)} products={products} />}
         {active === "settings" && settingsSection === "backup" && cloudEnabled && !readOnly && permissionsByPage.invoices?.canEdit && <PendingRecoveryPanel client={supabase} scope={cloudScope} working={invoices} download={downloadJsonFile} onStage={rows => setInvoices(current => {
           const pendingIds = new Set(current.filter(r => ["pending_sync", "sync_failed", "local_only"].includes(r.syncStatus)).map(r => r.id));
           return rows.reduce((next, row) => pendingIds.has(row.id) ? next : upsertInvoiceInCollection(next, { ...row, syncRetryBlocked: true, nextSyncAttemptAt: "" }), current);
@@ -8448,9 +8519,10 @@ function Invoices({
       if (!document.invoiceText && !document.files?.length) {
         throw new Error("No readable invoice text or image was found for this document.");
       }
+      const pageFiles = document.files || [];
       const extraction = await extractInvoiceDraftFromAi({
         invoiceText: document.invoiceText,
-        aiFiles: document.files || [],
+        aiFiles: pageFiles.length || !aiSettings.attachOriginalPdfToAi ? pageFiles : await originalPdfsForAi(document.originalFiles),
         baseDraft: {
           ...emptyInvoiceDraft(),
           supplier: draft.supplier || "",
@@ -9107,9 +9179,18 @@ function Invoices({
     }));
   };
 
-  const applyExistingProductToDraftLine = (id, productId) => {
-    const product = products.find((candidate) => candidate.id === productId);
-    if (!product) return;
+  const applyExistingProductToDraftLine = (id, productId, knownProduct = null) => {
+    const product = knownProduct || products.find((candidate) => candidate.id === productId);
+    if (!product) {
+      // Suggested from the database but missing from the catalogue: load it, add it, then apply.
+      const report = (message) => setDraft((current) => current ? ({ ...current, status: message }) : current);
+      productForExistingChoice(products, productId, databaseProductLoader({ companyId, locationId })).then(({ product: found, error }) => {
+        if (!found) { report(error); return; }
+        setProducts((current) => (current.some((candidate) => candidate.id === found.id) ? current : [...current, found]));
+        applyExistingProductToDraftLine(id, productId, found);
+      });
+      return;
+    }
     const sourceLine = draft?.items?.find(item => item.id === id);
     if (sourceLine) {
       const assignment = departmentAssignmentForResolvedLine({ line: sourceLine, product, departmentNames, fallbackDepartment: invoiceSettings.defaultInvoiceDepartment || departmentNames[0] });
@@ -9541,9 +9622,18 @@ function Invoices({
     }));
   };
 
-  const applyExistingProductToBatchLine = (id, productId) => {
-    const product = products.find((candidate) => candidate.id === productId);
-    if (!product) return;
+  const applyExistingProductToBatchLine = (id, productId, knownProduct = null) => {
+    const product = knownProduct || products.find((candidate) => candidate.id === productId);
+    if (!product) {
+      // Suggested from the database but missing from the catalogue: load it, add it, then apply.
+      const report = (message) => setBatchStatus(message);
+      productForExistingChoice(products, productId, databaseProductLoader({ companyId, locationId })).then(({ product: found, error }) => {
+        if (!found) { report(error); return; }
+        setProducts((current) => (current.some((candidate) => candidate.id === found.id) ? current : [...current, found]));
+        applyExistingProductToBatchLine(id, productId, found);
+      });
+      return;
+    }
     const sourceLine = selectedBatchInvoice?.items?.find(item => item.id === id);
     if (sourceLine) {
       const assignment = departmentAssignmentForResolvedLine({ line: sourceLine, product, departmentNames, fallbackDepartment: invoiceSettings.defaultInvoiceDepartment || departmentNames[0] });
@@ -11588,9 +11678,18 @@ function InvoiceControlCentre({
     } : current);
   };
 
-  const applyExistingProductToReviewLine = (id, productId) => {
-    const product = products.find((candidate) => candidate.id === productId);
-    if (!product) return;
+  const applyExistingProductToReviewLine = (id, productId, knownProduct = null) => {
+    const product = knownProduct || products.find((candidate) => candidate.id === productId);
+    if (!product) {
+      // Suggested from the database but missing from the catalogue: load it, add it, then apply.
+      const report = (message) => setReviewDetailStatus(message);
+      productForExistingChoice(products, productId, databaseProductLoader({ companyId, locationId })).then(({ product: found, error }) => {
+        if (!found) { report(error); return; }
+        setProducts((current) => (current.some((candidate) => candidate.id === found.id) ? current : [...current, found]));
+        applyExistingProductToReviewLine(id, productId, found);
+      });
+      return;
+    }
     const sourceLine = reviewDetailDraft?.items?.find(item => item.id === id);
     if (sourceLine) {
       const assignment = departmentAssignmentForResolvedLine({ line: sourceLine, product, departmentNames, fallbackDepartment: invoiceSettings.defaultInvoiceDepartment || departmentNames[0] });
@@ -11969,9 +12068,18 @@ function InvoiceControlCentre({
     } : current);
   };
 
-  const applyExistingProductToControlLine = (id, productId) => {
-    const product = products.find((candidate) => candidate.id === productId);
-    if (!product) return;
+  const applyExistingProductToControlLine = (id, productId, knownProduct = null) => {
+    const product = knownProduct || products.find((candidate) => candidate.id === productId);
+    if (!product) {
+      // Suggested from the database but missing from the catalogue: load it, add it, then apply.
+      const report = (message) => setViewInvoiceStatus(message);
+      productForExistingChoice(products, productId, databaseProductLoader({ companyId, locationId })).then(({ product: found, error }) => {
+        if (!found) { report(error); return; }
+        setProducts((current) => (current.some((candidate) => candidate.id === found.id) ? current : [...current, found]));
+        applyExistingProductToControlLine(id, productId, found);
+      });
+      return;
+    }
     setViewInvoiceStatus(`Matched to ${productDisplayName(product)}.`);
     setViewInvoice((current) => current ? {
       ...current,
@@ -17287,6 +17395,7 @@ function SettingsPanel({
           <CheckboxField checked={aiSettings.enableAiProductMatching} label="Enable AI product matching" onChange={(value) => updateAi("enableAiProductMatching", value)} />
           <Field label="Auto-match confidence threshold" type="number" value={aiSettings.autoMatchConfidenceThreshold} onChange={(value) => updateAi("autoMatchConfidenceThreshold", numberValue(value))} />
           <CheckboxField checked={aiSettings.requireManualApprovalBelowThreshold} label="Require manual approval below threshold" onChange={(value) => updateAi("requireManualApprovalBelowThreshold", value)} />
+          <CheckboxField checked={Boolean(aiSettings.attachOriginalPdfToAi)} label="Batch reading: send the original PDF with its text (more accurate, costs more per invoice)" onChange={(value) => updateAi("attachOriginalPdfToAi", value)} />
           <label>Product matching sensitivity<select value={aiSettings.productMatchingSensitivity} onChange={(event) => updateAi("productMatchingSensitivity", event.target.value)}><option>Low</option><option>Medium</option><option>High</option></select></label>
         </div>
       </Panel>
