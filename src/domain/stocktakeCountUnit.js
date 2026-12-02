@@ -187,6 +187,15 @@ export function keepLineAnswers(existing = {}, incoming = {}) {
   return applyPriceBasis(incoming, existing.priceBasis);
 }
 
+// The case/item answer a recount of this product must use: the one given on this stocktake for
+// the same pack, which the product itself does not hold. null when there is none.
+export function stocktakeRecountBasis(product = {}, line = null) {
+  if (!line || line.priceBasisSource !== "stocktake") return null;
+  if (![PRICE_BASES.CASE, PRICE_BASES.ITEM].includes(line.priceBasis)) return null;
+  if (packSignature(line.packSize || "") !== packSignature(product.packSize || "")) return null;
+  return { priceBasis: line.priceBasis, priceBasisSource: "stocktake" };
+}
+
 // Both answers for a pending multipack line, with the price per kg or litre each gives.
 function basisChoices(line, reading) {
   const price = packPrice(line);
@@ -218,6 +227,12 @@ export function countUnitFields(product = {}, packUnitCost = 0, { countUnit = ""
     unitCost: applied.unitCost,
     countUnitConfirmed: true,
   };
+  // A unit asked for that this price cannot be counted in is never swapped silently for another.
+  if (countUnit && wanted !== countUnit) {
+    fields.countUnitConfirmed = false;
+    fields.countUnitNote = `Counted in "${countUnit}"`;
+    return fields;
+  }
   const fileUnit = String(sourceUnit || "").trim();
   if (fileUnit && !countUnit && !sameUnitText(fileUnit, applied)) {
     fields.countUnitConfirmed = false;

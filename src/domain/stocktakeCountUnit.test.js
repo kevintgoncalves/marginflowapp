@@ -8,6 +8,7 @@ import {
   stocktakeCountUnitOptions,
   stocktakeLineUnitIssue,
   stocktakeLinesNeedingUnit,
+  stocktakeRecountBasis,
 } from "./stocktakeCountUnit.js";
 import { applyStocktakeEntries, confirmedStocktakeImportEntries, stocktakeEntryFromProduct, stocktakeTemplateRows } from "./stocktakeImport.js";
 
@@ -277,4 +278,39 @@ test("recounting a line keeps the case/item answer given on this stocktake", () 
   assert.equal(recounted.priceBasis, "item");
   assert.equal(recounted.priceBasisSource, "stocktake");
   assert.ok(Math.abs(recounted.stockValue - 3 * 69.92) < 1e-6);
+});
+
+test("a live recount of a line answered per item is counted in items, not cases", () => {
+  // Free import: 2 items of an 8 x 750 g case at 8.74 per item.
+  const imported = stocktakeEntryFromProduct(caseCheese, 2, { source: "external_import", priceBasis: "item", priceBasisSource: "stocktake" });
+  assert.equal(imported.countUnit, "item");
+  assert.ok(Math.abs(imported.stockValue - 17.48) < 1e-6);
+  // The live screen uses the answer on the line, so "item" is offered and is the default.
+  const answer = stocktakeRecountBasis(caseCheese, imported);
+  assert.deepEqual(answer, { priceBasis: "item", priceBasisSource: "stocktake" });
+  const choice = stocktakeCountUnitOptions({ ...caseCheese, ...answer });
+  assert.equal(choice.defaultCountUnit, "item");
+  assert.ok(choice.options.some((option) => option.countUnit === "case"));
+  const live = stocktakeEntryFromProduct(caseCheese, 3, { source: "live", countUnit: imported.countUnit, ...answer });
+  const [recounted] = applyStocktakeEntries([imported], [live]);
+  assert.equal(recounted.countUnit, "item");
+  assert.equal(recounted.priceBasis, "item");
+  assert.ok(Math.abs(recounted.stockValue - 3 * 8.74) < 1e-6);
+});
+
+test("the answer of another pack or of the product is not reused as a stocktake answer", () => {
+  const imported = stocktakeEntryFromProduct(caseCheese, 2, { source: "external_import", priceBasis: "item", priceBasisSource: "stocktake" });
+  assert.equal(stocktakeRecountBasis({ ...caseCheese, packSize: "6x1KG" }, imported), null);
+  assert.equal(stocktakeRecountBasis(caseCheese, { ...imported, priceBasisSource: "import" }), null);
+  assert.equal(stocktakeRecountBasis(caseCheese, null), null);
+});
+
+test("a count unit the line cannot price is never silently turned into another unit", () => {
+  // Asked for items while the product's basis is still pending: the line stays in cases but is
+  // marked for review, so it cannot be finalised as 3 cases without someone checking it.
+  const asked = stocktakeEntryFromProduct(caseCheese, 3, { source: "live", countUnit: "item" });
+  assert.equal(asked.countUnitConfirmed, false);
+  const answered = stocktakeEntryFromProduct(caseCheese, 2, { source: "external_import", priceBasis: "item", priceBasisSource: "stocktake" });
+  const [merged] = applyStocktakeEntries([answered], [asked]);
+  assert.ok(stocktakeLineUnitIssue(merged), "the recount must be flagged in the final review");
 });

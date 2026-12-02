@@ -2,7 +2,13 @@ import React, { useMemo, useRef, useState } from "react";
 import { Edit3, PackageSearch, Plus, Search, Trash2 } from "lucide-react";
 import { rankProductCandidates } from "../../domain/productMatching.js";
 import { parseImportedStockCount, stocktakeEntryFromProduct } from "../../domain/stocktakeImport.js";
-import { stocktakeCountUnitOptions } from "../../domain/stocktakeCountUnit.js";
+import { stocktakeCountUnitOptions, stocktakeRecountBasis } from "../../domain/stocktakeCountUnit.js";
+
+// The product as this stocktake prices it: a case/item answer given on its line wins.
+function stocktakeProduct(product = {}, line = null) {
+  const answer = stocktakeRecountBasis(product, line);
+  return answer ? { ...product, ...answer } : product;
+}
 
 // The unit the product's price is for, which is what staff should count in.
 function displayUnit(product = {}) {
@@ -33,7 +39,9 @@ export default function LiveStocktakeEntry({
   const countedByProduct = useMemo(() => new Map(countedLines.map((line) => [line.matchedProductId, line])), [countedLines]);
   const activeProducts = useMemo(() => products.filter((product) => product.active !== false), [products]);
   const selectedProduct = activeProducts.find((product) => product.id === selectedProductId) || null;
-  const unitChoice = selectedProduct ? stocktakeCountUnitOptions(selectedProduct) : null;
+  const selectedLine = selectedProduct ? countedByProduct.get(selectedProduct.id) || null : null;
+  const pricedProduct = selectedProduct ? stocktakeProduct(selectedProduct, selectedLine) : null;
+  const unitChoice = pricedProduct ? stocktakeCountUnitOptions(pricedProduct) : null;
   const candidates = useMemo(() => {
     if (query.trim()) return rankProductCandidates(query, productIndex, { limit: 5, minimumScore: 0.2 }).map((entry) => entry.product);
     return activeProducts
@@ -46,7 +54,9 @@ export default function LiveStocktakeEntry({
     const current = countedByProduct.get(product.id);
     setSelectedProductId(product.id);
     setQuantity(current ? String(current.quantity) : "");
-    setCountUnit(current?.countUnit || stocktakeCountUnitOptions(product).defaultCountUnit || "");
+    const { options, defaultCountUnit } = stocktakeCountUnitOptions(stocktakeProduct(product, current));
+    const keep = current?.countUnit && options.some((option) => option.countUnit === current.countUnit);
+    setCountUnit(keep ? current.countUnit : defaultCountUnit || "");
     setStatus("");
   };
 
@@ -62,7 +72,8 @@ export default function LiveStocktakeEntry({
       return;
     }
     const replacing = countedByProduct.has(selectedProduct.id);
-    onApplyEntries([stocktakeEntryFromProduct(selectedProduct, parsed.count, { department, source: "live", countUnit })]);
+    const answer = stocktakeRecountBasis(selectedProduct, selectedLine) || {};
+    onApplyEntries([stocktakeEntryFromProduct(selectedProduct, parsed.count, { department, source: "live", countUnit, ...answer })]);
     const unitLabel = unitChoice?.options.find((option) => option.countUnit === countUnit)?.label || "";
     setStatus(`${selectedProduct.name} ${replacing ? "updated" : "counted"}: ${parsed.count}${unitLabel ? ` ${unitLabel}` : ""}.`);
     setSelectedProductId("");
@@ -98,7 +109,7 @@ export default function LiveStocktakeEntry({
                 const current = countedByProduct.get(product.id);
                 return (
                   <button className={selectedProductId === product.id ? "live-product-option selected" : "live-product-option"} key={product.id} onClick={() => selectProduct(product)} type="button">
-                    <span><strong>{product.name}</strong><small>{displayUnit(product)}{product.department ? ` · ${product.department}` : ""}</small></span>
+                    <span><strong>{product.name}</strong><small>{displayUnit(stocktakeProduct(product, current))}{product.department ? ` · ${product.department}` : ""}</small></span>
                     <span>{current ? `Counted ${current.quantity}` : "Select"}</span>
                   </button>
                 );
@@ -119,9 +130,9 @@ export default function LiveStocktakeEntry({
                     {unitChoice.needsChoice && <option value="">Choose unit</option>}
                     {unitChoice.options.map((option) => <option key={option.countUnit} value={option.countUnit}>{option.label}</option>)}
                   </select></label>
-                  : <div><span>Unit</span><strong>{displayUnit(selectedProduct)}</strong></div>}
+                  : <div><span>Unit</span><strong>{displayUnit(pricedProduct)}</strong></div>}
                 {unitChoice?.basisPending && <small className="stocktake-unit-warning">Count in cases for now. Whether {selectedProduct.packSize} is priced per case or per item is asked in the final review.</small>}
-                {countedByProduct.has(selectedProduct.id) && <div className="current-count"><span>Current count</span><strong>{countedByProduct.get(selectedProduct.id).quantity}</strong></div>}
+                {selectedLine && <div className="current-count"><span>Current count</span><strong>{selectedLine.quantity}{selectedLine.unit ? ` ${selectedLine.unit}` : ""}</strong></div>}
                 <label>Quantity<input inputMode="decimal" min="0" step="0.01" type="number" value={quantity} onChange={(event) => setQuantity(event.target.value)} onKeyDown={(event) => event.key === "Enter" && submitCount()} /></label>
                 <button disabled={!canEdit} onClick={submitCount} type="button"><Plus size={17} />{countedByProduct.has(selectedProduct.id) ? "Update count" : "Add count"}</button>
               </>
