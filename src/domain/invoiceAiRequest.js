@@ -33,3 +33,12 @@ export function invoiceAiRequestBody(payload = {}) {
   }
   return body;
 }
+
+// The status line after a reading: a supplier-layout reading says no AI was used.
+export function invoiceReadingStatus(payload = {}, lineCount = 0, documentLabel = "invoice") {
+  const label = String(documentLabel || "invoice").toLowerCase();
+  if (String(payload.extractionModel || "").startsWith("layout:")) {
+    return `Read ${lineCount} ${label} line(s) from the supplier layout (no AI). Please review before approving.`;
+  }
+  return `AI extracted ${lineCount} ${label} line(s)${payload.fallbackModelUsed ? " using fallback review" : ""}. Please review before approving.`;
+}
