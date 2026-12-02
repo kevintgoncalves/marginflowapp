@@ -3796,6 +3796,63 @@ code {
   background: transparent;
 }
 
+.merge-suggestion-list {
+  display: grid;
+  gap: 10px;
+  max-height: 46vh;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.merge-suggestion-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: #f8f7f4;
+  color: var(--text-secondary);
+}
+
+.merge-suggestion-card > label {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.merge-suggestion-card > label.keep {
+  border-color: var(--data-accent);
+  background: #fff;
+}
+
+.merge-suggestion-card input {
+  width: 16px;
+  height: 16px;
+}
+
+.merge-suggestion-card strong,
+.merge-suggestion-card small {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.merge-suggestion-card small {
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.merge-suggestion-card .row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .merge-product-picker {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

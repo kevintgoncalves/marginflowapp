@@ -298,6 +298,7 @@ import { createStocktakeProductIndex } from "./domain/stocktakeProductMatching.j
 import { isActiveLabourRow } from "./domain/labourWeek.js";
 import { DIFFERENCE_KINDS, SETTINGS_MODULES, applyBrowserVersion, browserCopyAfterKeepingCloud, cloudFirstStorage, mergeDifferenceLists } from "./domain/cloudFirstLoad.js";
 import { MERGE_WRITTEN_MODULES, mergeWithConflictRetry } from "./domain/productMergeRetry.js";
+import { mergeSummaryMessage, priceFactsLabel, productPriceFacts } from "./domain/mergeSuggestionView.js";
 import {
   chooseFreeImportTarget,
   createFreeImportIndex,
@@ -12912,6 +12913,8 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
   const [keepProductId, setKeepProductId] = useState("");
   const [mergeSearch, setMergeSearch] = useState("");
   const [mergeStatus, setMergeStatus] = useState("");
+  const [mergeNotice, setMergeNotice] = useState("");
+  const [suggestionKeep, setSuggestionKeep] = useState({});
   const [mergeBusy, setMergeBusy] = useState(false);
   const [productQuery, setProductQuery] = useState("");
   const [productDepartment, setProductDepartment] = useState("");
@@ -12936,7 +12939,17 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
   const filteredProductRows = useMemo(() => rows.filter(row => (!productDepartment || row.department === productDepartment) && (!productSupplier || row.supplier === productSupplier || row.comparison.articles.some(article => article.supplier === productSupplier))), [rows,productDepartment,productSupplier]);
   const productRowsForExport = useMemo(() => tableRowsMatchingQuery(filteredProductRows, productQuery), [productQuery, filteredProductRows]);
   const activeProducts = useMemo(() => products.filter((product) => product.active !== false), [products]);
-  const duplicateSuggestions = useMemo(() => mergeOpen ? suggestProductDuplicateGroups(activeProducts, { organisationId: companyId }) : [], [activeProducts, companyId, mergeOpen]);
+  const duplicateSuggestions = useMemo(() => mergeOpen ? suggestProductDuplicateGroups(activeProducts, { organisationId: companyId, limit: 60 }) : [], [activeProducts, companyId, mergeOpen]);
+  // Usage shown and used to choose the product to keep counts the invoice lines of the price
+  // history (last 12 months) as well; the merge itself still runs on the full workspace snapshot.
+  const mergeUsageSnapshot = useMemo(() => ({ ...mergeSnapshot, invoices: comparisonInvoices }), [mergeSnapshot, comparisonInvoices]);
+  const rowsById = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
+  const countLabel = (count = 0, word) => `${count || 0} ${word}${Number(count) === 1 ? "" : "s"}`;
+  const priceLabelFor = (product) => priceFactsLabel(productPriceFacts(rowsById.get(product?.id) || product || {}));
+  const suggestionCards = useMemo(() => duplicateSuggestions.map((suggestion) => {
+    const analysis = analyzeProductMerge(mergeUsageSnapshot, { companyId, keepProductId: suggestion.productIds[0], mergeProductIds: suggestion.productIds.slice(1) });
+    return { ...suggestion, analysis, recommendedKeepProductId: analysis.recommendedKeepProductId || suggestion.productIds[0] };
+  }), [duplicateSuggestions, mergeUsageSnapshot, companyId]);
   const visibleMergeProducts = useMemo(() => {
     const query = normalizeProductName(mergeSearch);
     return activeProducts
@@ -12945,18 +12958,19 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
   }, [activeProducts, mergeSearch]);
   const mergePreview = useMemo(() => (
     mergeProductIds.length >= 2 && keepProductId
-      ? analyzeProductMerge(mergeSnapshot, { companyId, keepProductId, mergeProductIds: mergeProductIds.filter((id) => id !== keepProductId) })
+      ? analyzeProductMerge(mergeUsageSnapshot, { companyId, keepProductId, mergeProductIds: mergeProductIds.filter((id) => id !== keepProductId) })
       : null
-  ), [companyId, keepProductId, mergeProductIds, mergeSnapshot]);
+  ), [companyId, keepProductId, mergeProductIds, mergeUsageSnapshot]);
 
   const selectMergeProducts = (productIds = []) => {
     const selected = [...new Set(productIds)].filter((id) => activeProducts.some((product) => product.id === id));
     const initialAnalysis = selected.length >= 2
-      ? analyzeProductMerge(mergeSnapshot, { companyId, keepProductId: selected[0], mergeProductIds: selected.slice(1) })
+      ? analyzeProductMerge(mergeUsageSnapshot, { companyId, keepProductId: selected[0], mergeProductIds: selected.slice(1) })
       : null;
     setMergeProductIds(selected);
     setKeepProductId(initialAnalysis?.recommendedKeepProductId || selected[0] || "");
     setMergeStatus("");
+    setMergeNotice("");
     setMergeOpen(true);
   };
 
@@ -12969,22 +12983,36 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
     setMergeStatus("");
   };
 
-  const confirmProductMerge = async () => {
-    if (!mergePreview?.canMerge || mergeBusy || !permissions.canEdit || !permissions.canDelete) return;
+  // Runs one merge and shows a plain message of what changed. The window stays open for the next.
+  const runProductMerge = async ({ keep, mergeIds, usageByProduct }) => {
+    if (mergeBusy || !permissions.canEdit || !permissions.canDelete) return;
     setMergeBusy(true);
     setMergeStatus("");
+    setMergeNotice("");
     try {
-      const completed = await onMergeProducts({ keepProductId, mergeProductIds: mergeProductIds.filter((id) => id !== keepProductId) });
-      setMergeOpen(false);
+      const completed = await onMergeProducts({ keepProductId: keep, mergeProductIds: mergeIds });
+      const keepProduct = activeProducts.find((product) => product.id === keep) || completed.canonicalProduct || {};
+      const merged = mergeIds.map((id) => activeProducts.find((product) => product.id === id) || { id, name: id });
+      const message = mergeSummaryMessage({ keep: keepProduct, merged, usageByProduct, aliasesAdded: completed.aliasesToAdd || [] });
+      setMergeNotice(message);
+      setStatus(message);
       setMergeProductIds([]);
       setKeepProductId("");
-      setMergeSearch("");
-      setStatus(`${completed.canonicalProduct.name} is now the canonical product. ${completed.mergeProductIds.length} duplicate product(s) archived.`);
     } catch (error) {
       setMergeStatus(error.message || "Product merge failed. No changes were applied.");
     } finally {
       setMergeBusy(false);
     }
+  };
+
+  const confirmProductMerge = async () => {
+    if (!mergePreview?.canMerge) return;
+    await runProductMerge({ keep: keepProductId, mergeIds: mergeProductIds.filter((id) => id !== keepProductId), usageByProduct: mergePreview.usageByProduct });
+  };
+
+  const mergeSuggestion = (card) => {
+    const keep = suggestionKeep[card.id] || card.recommendedKeepProductId;
+    return runProductMerge({ keep, mergeIds: card.productIds.filter((id) => id !== keep), usageByProduct: card.analysis.usageByProduct });
   };
 
   const productPayload = (row) => {
@@ -13215,7 +13243,7 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
         <AppModal
           footer={(
             <>
-              <button className="ghost" disabled={mergeBusy} onClick={() => setMergeOpen(false)} type="button">Cancel</button>
+              <button className="ghost" disabled={mergeBusy} onClick={() => setMergeOpen(false)} type="button">{mergeNotice ? "Close" : "Cancel"}</button>
               <button disabled={!mergePreview?.canMerge || mergeBusy || !permissions.canEdit || !permissions.canDelete} onClick={confirmProductMerge} type="button"><Combine size={16} />{mergeBusy ? "Merging..." : "Merge Products"}</button>
             </>
           )}
@@ -13226,16 +13254,38 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
         >
           <div className="modal-stack product-merge-workflow">
             {mergeStatus && <div className="invoice-status error">{mergeStatus}</div>}
-            {duplicateSuggestions.length > 0 && (
+            {mergeNotice && <div className="invoice-status success">{mergeNotice}</div>}
+            {suggestionCards.length > 0 && (
               <section className="merge-suggestions">
-                <div className="panel-head"><div><h3>Suggested duplicates</h3><span>Suggestions only</span></div></div>
-                <div className="duplicate-list compact">
-                  {duplicateSuggestions.slice(0, 6).map((suggestion) => (
-                    <button key={suggestion.id} onClick={() => selectMergeProducts(suggestion.productIds)} type="button">
-                      <span><strong>{suggestion.products.map((product) => product?.name).join(" + ")}</strong><small>{Math.round(suggestion.confidence * 100)}% name and format similarity</small></span>
-                      <Badge tone="green">Review</Badge>
-                    </button>
-                  ))}
+                <div className="panel-head"><div><h3>Suggested duplicates ({suggestionCards.length})</h3><span>The product to keep is chosen by how much it is used; pick the other one to change it.</span></div></div>
+                <div className="merge-suggestion-list">
+                  {suggestionCards.map((card) => {
+                    const keep = suggestionKeep[card.id] || card.recommendedKeepProductId;
+                    const keepName = card.products.find((product) => product?.id === keep)?.name || "";
+                    return (
+                      <article className="merge-suggestion-card" key={card.id}>
+                        {card.products.map((product) => {
+                          const usage = card.analysis.usageByProduct[product.id] || {};
+                          return (
+                            <label className={product.id === keep ? "keep" : ""} key={product.id}>
+                              <input checked={product.id === keep} disabled={mergeBusy} name={`keep-${card.id}`} onChange={() => setSuggestionKeep((current) => ({ ...current, [card.id]: product.id }))} type="radio" />
+                              <span>
+                                <strong>{product.name}</strong>
+                                <small>{priceLabelFor(product)}</small>
+                                <small>{product.packSize || "No pack"} · {countLabel(usage.invoiceLines, "invoice line")} · {countLabel(usage.supplierMappings, "supplier rule")} · {countLabel(usage.stocktakeLines, "stocktake line")}</small>
+                              </span>
+                              <Badge tone={product.id === keep ? "green" : "amber"}>{product.id === keep ? "Keep" : "Merge in"}</Badge>
+                            </label>
+                          );
+                        })}
+                        {card.analysis.blockingConflicts.map((conflict, index) => <div className="invoice-status error" key={`${conflict.type}-${index}`}><AlertTriangle size={15} />{conflict.message}</div>)}
+                        <div className="row-actions">
+                          <button disabled={mergeBusy || !card.analysis.canMerge || !permissions.canEdit || !permissions.canDelete} onClick={() => mergeSuggestion(card)} type="button"><Combine size={16} />{mergeBusy ? "Merging..." : `Merge → keep ${keepName}`}</button>
+                          <button className="ghost" disabled={mergeBusy} onClick={() => { selectMergeProducts(card.productIds); setKeepProductId(keep); }} type="button">Review details</button>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -13246,7 +13296,7 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
                 {visibleMergeProducts.map((product) => (
                   <label key={product.id}>
                     <input checked={mergeProductIds.includes(product.id)} onChange={(event) => toggleMergeProduct(product.id, event.target.checked)} type="checkbox" />
-                    <span><strong>{product.name}</strong><small>{product.packSize || "No pack"} · {product.department || "No department"} · {money(product.unitCost)}</small></span>
+                    <span><strong>{product.name}</strong><small>{priceLabelFor(product)}</small><small>{product.packSize || "No pack"} · {product.department || "No department"}</small></span>
                   </label>
                 ))}
               </div>
@@ -13269,6 +13319,7 @@ function Products({ userId = "", draftCompanyId = "", supplierProductMappings = 
                             <dl>
                               <div><dt>Unit / pack</dt><dd>{product.unit || product.unitOfMeasure || product.baseUnit || "-"} / {product.packSize || "-"}</dd></div>
                               <div><dt>Department</dt><dd>{product.department || "-"}</dd></div>
+                              <div><dt>Supplier / last price</dt><dd>{priceLabelFor(product)}</dd></div>
                               <div><dt>Current cost</dt><dd>{money(product.unitCost)}</dd></div>
                               <div><dt>Invoice / Stock Take</dt><dd>{usage.invoiceLines} / {usage.stocktakeLines}</dd></div>
                               <div><dt>Recipes / mappings</dt><dd>{usage.recipeIngredients} / {usage.supplierMappings}</dd></div>

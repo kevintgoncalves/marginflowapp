@@ -460,7 +460,7 @@ export function applyProductMergeToSnapshot(snapshot = {}, options = {}) {
   };
 }
 
-export function suggestProductDuplicateGroups(products = [], { organisationId = "", threshold = 0.72 } = {}) {
+export function suggestProductDuplicateGroups(products = [], { organisationId = "", threshold = 0.72, limit = 20 } = {}) {
   const activeProducts = products.filter((product) => product.active !== false);
   const seen = new Set();
   const suggestions = [];
@@ -480,5 +480,5 @@ export function suggestProductDuplicateGroups(products = [], { organisationId = 
         });
       });
   });
-  return suggestions.sort((left, right) => right.confidence - left.confidence).slice(0, 20);
+  return suggestions.sort((left, right) => right.confidence - left.confidence).slice(0, limit);
 }
