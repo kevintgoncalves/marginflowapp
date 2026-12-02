@@ -45,6 +45,10 @@ const knownSupplierFallbacks = [
   "Brighton Sausage Co",
 ];
 
+function layoutText(value = "") {
+  return String(value || "").split(/\r?\n/).map((line) => line.replace(/\s+$/, "")).join("\n").replace(/^\n+|\n+$/g, "");
+}
+
 function normalizedText(value = "") {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
@@ -259,8 +263,10 @@ function documentFromGroup(group = {}, index = 0, idFactory = () => `batch-docum
       ? `${page.sourceFileName} page ${page.pageNumber}/${page.pageCount}`
       : page.sourceFileName
   ));
+  // Rows and columns are kept as printed: the supplier layout readers and the weight checks need
+  // them. Only trailing spaces and blank edges go. (Detection above uses the compact text.)
   const invoiceText = group.pages
-    .map((page) => normalizedText(page.text || page.invoiceText || ""))
+    .map((page) => layoutText(page.text || page.invoiceText || ""))
     .filter(Boolean)
     .join("\n\n");
   const files = group.pages.flatMap((page) => page.aiFile ? [page.aiFile] : []);

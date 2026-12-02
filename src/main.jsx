@@ -145,7 +145,7 @@ import {
 import { displayValueForDataAvailability } from "./domain/valuePresentation.js";
 import { confirmedInvoicesForScope, rememberConfirmedInvoice } from "./domain/confirmedInvoices.js";
 import { documentsForInvoiceBrowser, invoicesForSupplierDate, invoiceGroupForSupplierDate } from "./domain/invoiceControlTracker.js";
-import { invoiceAiRequestBody, supplierMappingsForAiRequest } from "./domain/invoiceAiRequest.js";
+import { invoiceAiRequestBody, supplierMappingsForAiRequest, invoiceReadingStatus } from "./domain/invoiceAiRequest.js";
 import {
   BATCH_INVOICE_ITEM_STATUSES,
   batchItemStatusAfterPersistence,
@@ -8313,7 +8313,7 @@ function Invoices({
   });
   const [manualDraft, setManualDraft] = useState(createManualDraft);
   const isReading = draft.status === "Reading purchasing document with AI..." || draft.status === "Reading invoice with AI...";
-  const statusTone = draft.status.startsWith("AI failed") ? "error" : draft.status.startsWith("AI extracted") ? "success" : "info";
+  const statusTone = draft.status.startsWith("AI failed") ? "error" : (draft.status.startsWith("AI extracted") || draft.status.startsWith("Read ")) ? "success" : "info";
   const showCreateSupplier = draft.supplier.trim() && !supplierExists(suppliers, draft.supplier);
   const hasUploadDraft = Boolean(draft.files.length || draft.items.length || draft.invoiceText || draft.status !== "Idle" || draft.supplier || draft.invoiceNumber);
   const draftDocumentType = normalizeDocumentType(draft.documentType || draft.document_type || PURCHASING_DOCUMENT_TYPES.INVOICE);
@@ -9091,7 +9091,7 @@ function Invoices({
         extractionModel: payload.extractionModel,
         fallbackModelUsed: payload.fallbackModelUsed,
         fallbackReason: payload.fallbackReason,
-        status: `AI extracted ${items.length} ${documentTypeLabel(documentType).toLowerCase()} line(s)${payload.fallbackModelUsed ? " using fallback review" : ""}. Please review before approving.`,
+        status: invoiceReadingStatus(payload, items.length, documentTypeLabel(documentType)),
       }));
     } catch (error) {
       setDraft((current) => ({ ...current, status: `AI could not read this purchasing document. Please try a clearer photo, upload a PDF, or enter it manually. ${error.message}` }));
