@@ -296,7 +296,8 @@ import {
 import { COUNT_UNIT_ISSUES, applyCountUnit, applyPriceBasis, stocktakeCountUnitOptions, stocktakeLineUnitIssue, stocktakeLinesNeedingUnit } from "./domain/stocktakeCountUnit.js";
 import { createStocktakeProductIndex } from "./domain/stocktakeProductMatching.js";
 import { isActiveLabourRow } from "./domain/labourWeek.js";
-import { DIFFERENCE_KINDS, SETTINGS_MODULES, applyBrowserVersion, cloudFirstStorage, mergeDifferenceLists } from "./domain/cloudFirstLoad.js";
+import { DIFFERENCE_KINDS, SETTINGS_MODULES, applyBrowserVersion, browserCopyAfterKeepingCloud, cloudFirstStorage, mergeDifferenceLists } from "./domain/cloudFirstLoad.js";
+import { MERGE_WRITTEN_MODULES, mergeWithConflictRetry } from "./domain/productMergeRetry.js";
 import {
   chooseFreeImportTarget,
   createFreeImportIndex,
@@ -5205,6 +5206,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
   const cloudSaveTimerRef = useRef(null);
   const cloudSaveInFlightRef = useRef(false);
   const catalogueImportRunningRef = useRef(false);
+  const productMergeRunningRef = useRef(false);
   const cloudRevisionsRef = useRef({});
   const cloudFingerprintsRef = useRef({});
   const invoiceApprovalRef = useRef(false);
@@ -6064,7 +6066,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
     // While the catalogue import runs, automatic saves wait: they would move the module
     // revisions under the import and make its next merge fail with a revision conflict.
     const attemptSave = () => {
-      if (catalogueImportRunningRef.current || cloudSaveInFlightRef.current) {
+      if (catalogueImportRunningRef.current || productMergeRunningRef.current || cloudSaveInFlightRef.current) {
         cloudSaveTimerRef.current = window.setTimeout(attemptSave, 1500);
         return;
       }
@@ -6102,7 +6104,13 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
 
   const storeBrowserDifferences = (next) => {
     setBrowserDifferencesState(next);
-    if (!demoMode && !readOnly) setBrowserDifferencesStored(saveLocalStorage(browserDifferencesKey, next) !== false);
+    if (demoMode || readOnly) return;
+    let stored = saveLocalStorage(browserDifferencesKey, next) !== false;
+    if (!stored && !next.length) {
+      // Storage full and nothing left to decide: removing the list frees space instead.
+      try { localStorage.removeItem(browserDifferencesKey); stored = true; } catch { stored = false; }
+    }
+    setBrowserDifferencesStored(stored);
   };
   const recordBrowserDifferences = (found = []) => {
     setBrowserDifferencesState((current) => {
@@ -6143,7 +6151,30 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
     }
     storeBrowserDifferences(browserDifferences.filter((item) => item.id !== difference.id));
   };
-  const keepCloudVersion = (difference) => storeBrowserDifferences(browserDifferences.filter((item) => item.id !== difference.id));
+  // "Keep the cloud version": the browser copy of that item becomes what the app uses (the cloud),
+  // so it is not found again at the next opening. Other items of the module are left as they are.
+  const keepCloudVersion = (difference) => {
+    const remaining = browserDifferences.filter((item) => item.id !== difference.id);
+    if (!demoMode && !readOnly) {
+      let browserValue = null;
+      let current;
+      try {
+        browserValue = localStorage.getItem(difference.storageKey);
+        const serialized = storageFromCloudSnapshot(cloudSnapshot)[difference.storageKey];
+        current = serialized === undefined ? undefined : JSON.parse(serialized);
+      } catch {
+        current = undefined;
+      }
+      const next = browserValue === null || browserValue === undefined ? null : browserCopyAfterKeepingCloud(difference, browserValue, current);
+      if (next !== null && saveLocalStorage(difference.storageKey, next) === false
+        && !remaining.some((item) => item.storageKey === difference.storageKey)) {
+        // Storage full: the cloud holds this module and the app reloads it from there, so the
+        // browser copy is removed instead (only when nothing else in it waits for a decision).
+        try { localStorage.removeItem(difference.storageKey); } catch { /* reported by the list below */ }
+      }
+    }
+    storeBrowserDifferences(remaining);
+  };
   const exportBrowserDifferences = () => downloadJsonFile(`marginflow-browser-differences-${today()}.json`, { format: "marginflow-browser-differences-v1", scope: cloudScope, exportedAt: new Date().toISOString(), differences: browserDifferences });
 
   // Learning saved while the cloud never loaded: try once by itself when the cloud is ready.
@@ -6169,48 +6200,87 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
   };
 
   const mergeDuplicateProducts = async ({ keepProductId, mergeProductIds }) => {
-    const merged = applyProductMergeToSnapshot(cloudSnapshot, {
-      companyId: cloudScope.companyId || "",
-      keepProductId,
-      mergeProductIds,
-    });
-    if (cloudEnabled) {
-      if (cloudSaveTimerRef.current) {
-        window.clearTimeout(cloudSaveTimerRef.current);
-        cloudSaveTimerRef.current = null;
+    const companyId = cloudScope.companyId || "";
+    const apply = (base) => applyProductMergeToSnapshot(base, { companyId, keepProductId, mergeProductIds });
+    const commitMerge = (snapshot) => {
+      setProducts(snapshot.products);
+      setSupplierProductMappings(snapshot.supplierProductMappings);
+      setInvoiceLineCorrections(snapshot.invoiceLineCorrections);
+      setInvoices(snapshot.invoices);
+      setStocktakes(snapshot.stocktakes);
+      setRecipes(snapshot.recipes);
+      setMenus(snapshot.menus);
+      setWasteItems(snapshot.wasteItems);
+    };
+    if (!cloudEnabled) {
+      const merged = apply(cloudSnapshot);
+      commitMerge(merged.snapshot);
+      return merged.analysis;
+    }
+    if (productMergeRunningRef.current) throw new Error("A merge is already running.");
+    // Automatic saves wait while the merge runs: they would move the revisions under it.
+    productMergeRunningRef.current = true;
+    if (cloudSaveTimerRef.current) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+    setCloudError("");
+    try {
+      // The app saves by itself right after opening (e.g. supplier rules). Let a save in progress
+      // finish and save what is still waiting, so the merge starts from the cloud's revisions.
+      for (let waited = 0; cloudSaveInFlightRef.current && waited < 120; waited += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+      }
+      if (cloudSaveInFlightRef.current) throw new Error("Nothing was merged: an automatic save is still running. Wait a moment and merge again.");
+      try {
+        await saveSnapshotToCloud(cloudSnapshot);
+      } catch (error) {
+        throw new Error(`Nothing was merged: the latest changes could not be saved first (${error.message || "cloud save failed"}). Reload the page and merge again.`);
       }
       setCloudLoading(true);
-      setCloudError("");
-      try {
-        const result = await persistAtomicProductMerge(supabase, {
-          companyId: cloudScope.companyId,
+      // A revision conflict reads the cloud again and merges on top of it, without showing it.
+      const outcome = await mergeWithConflictRetry({
+        snapshot: cloudSnapshot,
+        revisions: cloudRevisionsRef.current,
+        fingerprints: cloudFingerprintsRef.current,
+        apply,
+        persist: (merged, expectedModuleRevisions) => persistAtomicProductMerge(supabase, {
+          companyId,
           locationId: cloudScope.locationId || "",
           keepProductId,
           mergeProductIds,
           nextSnapshot: merged.snapshot,
-          expectedModuleRevisions: cloudRevisionsRef.current,
-        });
-        if (result?.module_revisions) {
-          cloudRevisionsRef.current = { ...cloudRevisionsRef.current, ...result.module_revisions };
-        }
-        setCloudStatus("synced");
-      } catch (error) {
+          expectedModuleRevisions,
+        }),
+        reload: async () => {
+          const rows = await loadCloudState(cloudScope);
+          return {
+            snapshot: await withRelationalLearning(cloudSnapshotFromRows(rows)),
+            revisions: Object.fromEntries(rows.map((row) => [row.module_key, Number(row.revision || 1)])),
+          };
+        },
+      });
+      const savedRevisions = outcome.result?.module_revisions || {};
+      cloudRevisionsRef.current = { ...cloudRevisionsRef.current, ...savedRevisions };
+      // What the merge wrote is now what the cloud holds: the automatic save need not send it again.
+      cloudFingerprintsRef.current = {
+        ...cloudFingerprintsRef.current,
+        ...Object.fromEntries(MERGE_WRITTEN_MODULES.filter((key) => savedRevisions[key] !== undefined).map((key) => [key, JSON.stringify(outcome.merged.snapshot[key])])),
+      };
+      setCloudStatus("synced");
+      commitMerge(outcome.merged.snapshot);
+      return outcome.merged.analysis;
+    } catch (error) {
+      // "Nothing was merged" errors wrote nothing: the cloud status stays as it is.
+      if (!/^Nothing was merged/.test(error.message || "")) {
         setCloudStatus("error");
         setCloudError(error.message || "Product merge failed.");
-        throw error;
-      } finally {
-        setCloudLoading(false);
       }
+      throw error;
+    } finally {
+      productMergeRunningRef.current = false;
+      setCloudLoading(false);
     }
-    setProducts(merged.snapshot.products);
-    setSupplierProductMappings(merged.snapshot.supplierProductMappings);
-    setInvoiceLineCorrections(merged.snapshot.invoiceLineCorrections);
-    setInvoices(merged.snapshot.invoices);
-    setStocktakes(merged.snapshot.stocktakes);
-    setRecipes(merged.snapshot.recipes);
-    setMenus(merged.snapshot.menus);
-    setWasteItems(merged.snapshot.wasteItems);
-    return merged.analysis;
   };
 
   // Catalogue import: merges run one group at a time through the same atomic merge as the

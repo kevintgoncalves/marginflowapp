@@ -107,3 +107,49 @@ test("automatic saves still wait until the cloud is ready", () => {
   const load = source.slice(source.indexOf("loadCloudState(cloudScope)\n      .then"), source.indexOf("cloudReadyRef.current = true;"));
   assert.ok(load.includes("applyCloudSnapshot(nextSnapshot"));
 });
+
+// ---------- "Keep cloud version" must stick after a reload ----------
+import { browserCopyAfterKeepingCloud } from "./cloudFirstLoad.js";
+
+test("keep cloud: a differing record in the browser copy becomes the app's record, others untouched", () => {
+  const browser = JSON.stringify([
+    { id: "s1", supplier: "Fish Co", days: ["Mon"] },
+    { id: "s2", supplier: "Veg Co", days: ["Tue"] },
+  ]);
+  const cloud = JSON.stringify([
+    { id: "s1", supplier: "Fish Co", days: ["Mon", "Thu"] },
+    { id: "s2", supplier: "Veg Co", days: ["Wed"] },
+  ]);
+  const [difference] = cloudFirstStorage({ "marginflow.supplierDeliverySchedules": browser }, { "marginflow.supplierDeliverySchedules": cloud })
+    .differences.filter((row) => row.recordId === "s1");
+  const current = [{ id: "s1", supplier: "Fish Co", days: ["Mon", "Thu"] }, { id: "s2", supplier: "Veg Co", days: ["Wed"] }];
+  const next = browserCopyAfterKeepingCloud(difference, browser, current);
+  assert.deepEqual(next, [{ id: "s1", supplier: "Fish Co", days: ["Mon", "Thu"] }, { id: "s2", supplier: "Veg Co", days: ["Tue"] }]);
+  // Opening again: s1 is no longer reported; s2 (not decided yet) still is.
+  const again = cloudFirstStorage({ "marginflow.supplierDeliverySchedules": JSON.stringify(next) }, { "marginflow.supplierDeliverySchedules": cloud }).differences;
+  assert.deepEqual(again.map((row) => row.recordId), ["s2"]);
+});
+
+test("keep cloud: a browser-only record is removed from the browser copy", () => {
+  const browser = [recipe("r1", "Soup"), recipe("r2", "Old draft")];
+  const cloud = [recipe("r1", "Soup")];
+  const [difference] = cloudFirstStorage({ "marginflow.recipes": JSON.stringify(browser) }, { "marginflow.recipes": JSON.stringify(cloud) }).differences;
+  assert.equal(difference.kind, DIFFERENCE_KINDS.BROWSER_ONLY);
+  const next = browserCopyAfterKeepingCloud(difference, JSON.stringify(browser), cloud);
+  assert.deepEqual(next, cloud);
+  assert.equal(cloudFirstStorage({ "marginflow.recipes": JSON.stringify(next) }, { "marginflow.recipes": JSON.stringify(cloud) }).differences.length, 0);
+});
+
+test("keep cloud: settings in the browser copy become the settings the app uses", () => {
+  const browser = JSON.stringify({ provider: "old", model: "x" });
+  const cloud = JSON.stringify({ provider: "new", model: "y" });
+  const [difference] = cloudFirstStorage({ "marginflow.aiSettings": browser }, { "marginflow.aiSettings": cloud }).differences;
+  const next = browserCopyAfterKeepingCloud(difference, browser, { provider: "new", model: "y" });
+  assert.deepEqual(next, { provider: "new", model: "y" });
+  assert.equal(cloudFirstStorage({ "marginflow.aiSettings": JSON.stringify(next) }, { "marginflow.aiSettings": cloud }).differences.length, 0);
+});
+
+test("keep cloud: an unreadable browser copy is left alone", () => {
+  const difference = { kind: DIFFERENCE_KINDS.DIFFERENT, storageKey: "marginflow.recipes", recordId: "r1" };
+  assert.equal(browserCopyAfterKeepingCloud(difference, "{not json", []), null);
+});

@@ -126,3 +126,20 @@ export function applyBrowserVersion(difference = {}, current) {
   if (index < 0) return [...rows, difference.browser];
   return rows.map((row, rowIndex) => (rowIndex === index ? difference.browser : row));
 }
+
+// "Keep cloud version": the browser copy of that one item is made equal to what the app uses
+// (the cloud), so the next opening does not report it again. Other items in the same module are
+// left as they are (they may still be waiting for a decision). current: the module's rows or
+// settings as the app holds them now. Returns the new browser value, or null when the browser
+// copy cannot be read (then nothing is written).
+export function browserCopyAfterKeepingCloud(difference = {}, browserValue, current) {
+  if (difference.kind === DIFFERENCE_KINDS.SETTINGS) {
+    const settings = current ?? difference.cloud;
+    return settings && typeof settings === "object" ? settings : null;
+  }
+  const rows = parse(browserValue, null);
+  if (!Array.isArray(rows)) return null;
+  const currentRow = (Array.isArray(current) ? current : []).find((row) => String(row?.id) === difference.recordId);
+  if (!currentRow) return rows.filter((row) => String(row?.id) !== difference.recordId);
+  return rows.map((row) => (String(row?.id) === difference.recordId ? currentRow : row));
+}
