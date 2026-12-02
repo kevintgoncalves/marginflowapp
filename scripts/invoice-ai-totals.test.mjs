@@ -44,7 +44,7 @@ const base = (extra) => ({ supplier: "Synthetic Supplier", document_type: "invoi
 const notBlocked = (body) => assert.equal((body.invoiceReviewReasons || []).includes("lines_do_not_add_up"), false, JSON.stringify(body.invoiceReviewReasons));
 
 test("TG Fruits style: lines plus a handling charge equal the printed total", async () => {
-  const lines = [line("Basil", 2, 1.5, 3), line("Mixed baby leaf", 6, 3.6, 21.6), line("Red onions", 5, 1.2, 6)];
+  const lines = [line("Chives", 3, 1, 3), line("Wild rocket", 8, 2.7, 21.6), line("Red onions", 5, 1.2, 6)];
   const withCharge = await readWith(base({ lines, adjustments: [{ type: "handling", description: "Handling", amount: 0.3 }], net_total: 30.9, gross_total: 30.9, vat_total: 0 }));
   assert.equal(withCharge.status, 200);
   notBlocked(withCharge.body);
@@ -97,7 +97,7 @@ test("Elite style: a credit note for one split is not blocked", async () => {
 });
 
 test("a real misreading is still blocked", async () => {
-  const lines = [line("Mixed baby leaf", 21.6, 3.6, 77.76), line("Basil", 2, 1.5, 3)];
+  const lines = [line("Wild rocket", 21.6, 2.7, 58.32), line("Chives", 3, 1, 3)];
   const read = await readWith(base({ lines, adjustments: [{ type: "handling", description: "Handling", amount: 0.2 }], net_total: 24.8, gross_total: 24.8, vat_total: 0 }));
   assert.ok(read.body.invoiceReviewReasons.includes("lines_do_not_add_up"));
 });

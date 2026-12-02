@@ -62,6 +62,8 @@ export const REVIEW_REASON_SEVERITY = Object.freeze({
   lines_do_not_add_up: "error",
 
   low_extraction_confidence: "warning",
+  // A known supplier layout read off by more than 1p: the AI read it instead.
+  layout_totals_differ: "warning",
   price_deviation: "warning",
   invoice_total_mismatch: "warning",
   invoice_subtotal_mismatch: "warning",

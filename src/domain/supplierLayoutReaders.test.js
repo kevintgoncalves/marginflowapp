@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readInvoiceFromLayoutText } from "./supplierLayoutReaders.js";
+import { layoutReadingAddsUp, readInvoiceFromLayoutText } from "./supplierLayoutReaders.js";
 
 // Synthetic page texts in each supplier's printed layout (as layoutTextFromItems produces them).
 // Customer, numbers and products are invented.
@@ -12,10 +12,10 @@ const TG = `
             Test Kitchen
                                                                         Date/Tax Point:             14/11/26
     Date      Product                         Size                          QTY     Price     VAT       Total
-    14-NOV    BASIL                           X100G BAG                       2      1.50     0.00       3.00
-    14-NOV    MIXED BABY LEAF                 X500G BAG                       6      3.60     0.00      21.60
-    14-NOV    COURGETTES                      KILO                          1.6      2.00     0.00       3.20
-    14-NOV    >>>>>>>>>>>>>>>>>>>             BUFFALO MOZZARELLA 125G         2     15.00     0.00      30.00
+    14-NOV    CHIVES                          X100G BAG                       3      1.00     0.00       3.00
+    14-NOV    WILD ROCKET                     X250G BAG                       8      2.70     0.00      21.60
+    14-NOV    AUBERGINES                      KILO                         1.28      2.50     0.00       3.20
+    14-NOV    >>>>>>>>>>>>>>>>>>>             BURRATA 200G                    3     10.00     0.00      30.00
     Ticket: 900111            Ref: .                                    Handling:              0.20
     Rep: TEST                 Taken By:     Email                       Ticket Total          58.00
                                                                      Net Value             £ 58.00
@@ -36,7 +36,7 @@ const ALBION = `
                                                                                                                                              Net Total            38.20
                                                                                                                                             VAT Content           2.40
                                                                                                                                             Total                 40.60
-                                                     Albion Fine Food Ltd - Reg. No. 10379589.`;
+                                                     Albion Fine Food Ltd - Reg. No. 00000001.`;
 
 const ALBION_FUEL = `
      INVOICE:
@@ -47,7 +47,7 @@ const ALBION_FUEL = `
                                                                                                                                              Net Total             3.10
                                                                                                                                             VAT Content           0.62
                                                                                                                                             Total                  3.72
-                                                     Albion Fine Food Ltd - Reg. No. 10379589.`;
+                                                     Albion Fine Food Ltd - Reg. No. 00000001.`;
 
 // Older Albion layout: no BUoMPrice column.
 const ALBION_OLD = `
@@ -60,50 +60,50 @@ const ALBION_OLD = `
                                                                                                                                       Net Total        43.50
                                                                                                                                      VAT Content        2.10
                                                                                                                                      Total             45.60
-                                                      Albion Fine Food Ltd - Reg. No. 10379589.`;
+                                                      Albion Fine Food Ltd - Reg. No. 00000001.`;
 
 const ELITE = `
                            Invoice to:                      Deliver to:                                                                   Invoice
-                           TEST KITCHEN                     TEST KITCHEN                                                                 90291471
+                           TEST KITCHEN                     TEST KITCHEN                                                                 90123456
  Order No      Account          Your Reference              Payment Terms           Invoice Date      Order Captured By           Business Manager
   600001       TEST01             testkitchen           WEEKLY DIRECT DEBIT          19/11/2026         ELITE SALES               00: TEST
                                                                       A: AMBIENT
 #    Bin No       Code      Product                                                        Pack Size        Cases   Splits  Unit Price  Line Value  VAT
-1    AD19B        2315      EXTRA VIRGIN OLIVE OIL                                         3 x 5LTR                   1          90.00      30.00    2
+1    ZZ01A        7001      EXTRA VIRGIN OLIVE OIL                                         3 x 5LTR                   1          90.00      30.00    2
                                                                       C: CHILLED
 #    Bin No       Code      Product                                                        Pack Size        Cases   Splits  Unit Price  Line Value  VAT
-2    CA02A       1881C      UNSALTED BUTTER                                                20 x 250G          1                  24.00      24.00    2
-3    CA09A        1685A     SEMI SKIMMED MILK                                              6 x 2LTR                   2           9.00       3.00    2
+2    ZZ02A       7002C      UNSALTED BUTTER                                                20 x 250G          1                  24.00      24.00    2
+3    ZZ03A        7003A     SEMI SKIMMED MILK                                              6 x 2LTR                   2           9.00       3.00    2
 Code    Rate    Goods      VAT                                                                                               Goods:      £         57.00
   1    20.00%       0.00      0.00                                                                                           VAT:        £          0.00
-                                    ELITE FINE FOODS LTD                       Co. Reg. No: 03224824
+                                    ELITE FINE FOODS LTD                       Co. Reg. No: 00000000
   2     0.00%        57.00         0.00                                                                                       Total:      £         57.00`;
 
 const ELITE_CREDIT = `
                            Credit to:                                          Deliver to:
                                                                                                                                         Credit Note
                            TEST KITCHEN                                        TEST KITCHEN
-                                                                                                                                         90022059
+                                                                                                                                         90054321
   Order No          Account                  Reference               Credit Date            Credit Raised By                  Business Manager
    600002           TEST01                     DAM                   23/11/2026               ELITE SALES                     00: TEST
- Original Invoice        90291471        Original Reference         testkitchen               Reason                        2: DAMAGED
+ Original Invoice        90123456        Original Reference         testkitchen               Reason                        2: DAMAGED
 #       Code      Product                                                               Pack Size           Cases   Splits  Unit Price  Line Value  VAT
-1      1685T      WHOLE BARISTA MILK                                                    6 x 2LTR                      1          12.00       2.00    2
-                                    ELITE FINE FOODS LTD                       Co. Reg. No: 03224824
+1      7004T      WHOLE BARISTA MILK                                                    6 x 2LTR                      1          12.00       2.00    2
+                                    ELITE FINE FOODS LTD                       Co. Reg. No: 00000000
 Code    Rate    Goods      VAT                                                                                               Goods:      £          2.00
   2     0.00%       2.00      0.00                                                                                           Total:      £          2.00`;
 
 const DIRECT = `
       Sales Invoice
-     TEST007-090993688
+     TEST007-090123987
                                                                                 Direct Seafoods Colchester
       ACCOUNT NO.      OUR ORDER NO.          YOUR ORDER NO.                 DATE       DOCUMENT NO.          PAYMENT TERMS            ROUTE
-        TEST007             3000001              testkitchen             28/11/2026       090993688          End of month + 15           11 0
+        TEST007             3000001              testkitchen             28/11/2026       090123987          End of month + 15           11 0
      Product Code           Product Description                                                 Qty     Weight   Unit        Price    Value
-     05SALL00K0A            SALMON: SMOKED - LONG CUT SIDES (KG)                               2.00       2.500 KG          26.00        65.00
+     05TEST00K0A            SALMON: SMOKED - WHOLE SIDES (KG)                                  2.00       2.500 KG          26.00        65.00
                             Species: See Product Packaging
-     08MACS00K0A            MACKEREL: FILLET - SMOKED (KG)                                     0.00       2.000 KG          20.00        40.00
-     08PLABRG00E3Q          PLAICE: GOUJONS - BREADED (1KG NETT BAG)                           1.00       0.000 EACH        18.00        18.00
+     08TEST01K0A            MACKEREL: FILLET - SMOKED (KG)                                     0.00       2.000 KG          20.00        40.00
+     08TESTBR00E3Q          PLAICE: GOUJONS - BREADED (1KG NETT BAG)                           1.00       0.000 EACH        18.00        18.00
         VAT RATE       GOODS VALUE      VAT(*)
                                                                                                                NET £        123.00
                                                                                                           DISCOUNT £          0.00
@@ -120,10 +120,10 @@ test("TG Fruits: rows in order, the >>> row takes its product from Size, and han
   assert.equal(read.invoiceDate, "2026-11-14");
   assert.equal(read.lines.length, 4);
   assert.deepEqual(read.lines.map((line) => [line.productName, line.packSize, line.quantity, line.unitCost, line.lineTotal]), [
-    ["BASIL", "X100G BAG", 2, 1.5, 3],
-    ["MIXED BABY LEAF", "X500G BAG", 6, 3.6, 21.6],
-    ["COURGETTES", "KILO", 1.6, 2, 3.2],
-    ["BUFFALO MOZZARELLA 125G", "", 2, 15, 30],
+    ["CHIVES", "X100G BAG", 3, 1, 3],
+    ["WILD ROCKET", "X250G BAG", 8, 2.7, 21.6],
+    ["AUBERGINES", "KILO", 1.28, 2.5, 3.2],
+    ["BURRATA 200G", "", 3, 10, 30],
   ]);
   assert.deepEqual(read.adjustments, [{ type: "handling", description: "Handling", amount: 0.2 }]);
   assert.equal(read.net_total, 58);
@@ -180,12 +180,12 @@ test("Elite: cases and splits come from their columns, totals from Goods/VAT/Tot
   assert.equal(read.reader, "elite");
   assert.equal(read.supplier, "Elite Fine Foods");
   assert.equal(read.document_type, "invoice");
-  assert.equal(read.document_number, "90291471");
+  assert.equal(read.document_number, "90123456");
   assert.equal(read.invoiceDate, "2026-11-19");
   assert.deepEqual(read.lines.map((line) => [line.supplierProductCode, line.productName, line.packSize, line.cases, line.splits, line.casePrice, line.lineTotal]), [
-    ["2315", "EXTRA VIRGIN OLIVE OIL", "3 x 5LTR", 0, 1, 90, 30],
-    ["1881C", "UNSALTED BUTTER", "20 x 250G", 1, 0, 24, 24],
-    ["1685A", "SEMI SKIMMED MILK", "6 x 2LTR", 0, 2, 9, 3],
+    ["7001", "EXTRA VIRGIN OLIVE OIL", "3 x 5LTR", 0, 1, 90, 30],
+    ["7002C", "UNSALTED BUTTER", "20 x 250G", 1, 0, 24, 24],
+    ["7003A", "SEMI SKIMMED MILK", "6 x 2LTR", 0, 2, 9, 3],
   ]);
   assert.equal(read.net_total, 57);
   assert.equal(read.gross_total, 57);
@@ -194,8 +194,8 @@ test("Elite: cases and splits come from their columns, totals from Goods/VAT/Tot
 test("Elite: a credit note keeps its number, original invoice and reason", () => {
   const read = readInvoiceFromLayoutText(ELITE_CREDIT);
   assert.equal(read.document_type, "credit_note");
-  assert.equal(read.document_number, "90022059");
-  assert.equal(read.original_invoice_number, "90291471");
+  assert.equal(read.document_number, "90054321");
+  assert.equal(read.original_invoice_number, "90123456");
   assert.equal(read.credit_reason, "damaged_goods");
   assert.equal(read.invoiceDate, "2026-11-23");
   assert.deepEqual(read.lines.map((line) => [line.productName, line.cases, line.splits, line.lineTotal]), [["WHOLE BARISTA MILK", 0, 1, 2]]);
@@ -206,14 +206,14 @@ test("Direct Seafood: document number (not our order no.), weight lines priced p
   const read = readInvoiceFromLayoutText(DIRECT);
   assert.equal(read.reader, "direct-seafood");
   assert.equal(read.supplier, "Direct Seafood");
-  assert.equal(read.document_number, "090993688");
+  assert.equal(read.document_number, "090123987");
   assert.equal(read.invoiceDate, "2026-11-28");
   assert.deepEqual(read.lines.map((line) => [line.supplierProductCode, line.quantity, line.unitOfMeasure, line.unitCost, line.lineTotal]), [
-    ["05SALL00K0A", 2.5, "kg", 26, 65],
-    ["08MACS00K0A", 2, "kg", 20, 40],
-    ["08PLABRG00E3Q", 1, "each", 18, 18],
+    ["05TEST00K0A", 2.5, "kg", 26, 65],
+    ["08TEST01K0A", 2, "kg", 20, 40],
+    ["08TESTBR00E3Q", 1, "each", 18, 18],
   ]);
-  assert.equal(read.lines[0].productName, "SALMON: SMOKED - LONG CUT SIDES (KG)");
+  assert.equal(read.lines[0].productName, "SALMON: SMOKED - WHOLE SIDES (KG)");
   assert.equal(read.net_total, 123);
   assert.equal(read.gross_total, 123);
 });
@@ -222,4 +222,16 @@ test("an unknown layout or a known one with no rows is left to the AI", () => {
   assert.equal(readInvoiceFromLayoutText("INVOICE 1\nTomatoes 1 x 5kg 10.00"), null);
   assert.equal(readInvoiceFromLayoutText("TG Fruits Ltd\nInvoice Number: 1\nNet Value £ 0.00"), null);
   assert.equal(readInvoiceFromLayoutText(""), null);
+});
+
+test("layout readings are used only when rows and printed charges equal the printed net to 1p", () => {
+  const reading = (net, extra = {}) => ({ lines: [{ lineTotal: 3 }, { lineTotal: 21.6 }], adjustments: [{ amount: 0.2 }], net_total: net, vat_total: 0, gross_total: net, ...extra });
+  assert.equal(layoutReadingAddsUp(reading(24.8)), true);
+  assert.equal(layoutReadingAddsUp(reading(24.81)), true);
+  assert.equal(layoutReadingAddsUp(reading(24.82)), false);
+  assert.equal(layoutReadingAddsUp(reading(24.6)), false);
+  // No printed net: the gross less VAT is the check; nothing printed means it cannot be checked.
+  assert.equal(layoutReadingAddsUp(reading(null, { gross_total: 29.76, vat_total: 4.96 })), true);
+  assert.equal(layoutReadingAddsUp(reading(null, { gross_total: null })), false);
+  assert.equal(layoutReadingAddsUp({ lines: [], adjustments: [], net_total: 0 }), false);
 });

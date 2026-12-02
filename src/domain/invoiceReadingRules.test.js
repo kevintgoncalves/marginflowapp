@@ -30,7 +30,7 @@ test("the page text is only used when it clearly says so", () => {
   assert.equal(quantityFromSourceText({ productName: "LEEKS", quantity: 1, unitCost: 4.62, lineTotal: 4.62 }, text), null);
   assert.equal(quantityFromSourceText({ productName: "VINE TOMATOES", quantity: 1, unitCost: 9.99, lineTotal: 9.99 }, text), null);
   // A case row that prints quantity 1 is a real "1 x total", even if pack numbers multiply to it.
-  assert.equal(quantityFromSourceText({ productName: "Oat Milk Barista", quantity: 1, unitCost: 15.18, lineTotal: 15.18 }, "   1.00  Case   6.00  Unit   MILKOAT   Oat Milk Barista 1.5ltr   2.53   0.00   0.00   15.18   15.18"), null);
+  assert.equal(quantityFromSourceText({ productName: "Soya Milk Barista", quantity: 1, unitCost: 14.82, lineTotal: 14.82 }, "   1.00  Case   6.00  Unit   MILKSOYA   Soya Milk Barista 1ltr   2.47   0.00   0.00   14.82   14.82"), null);
   // Two different readings fit the row: left alone.
   assert.equal(quantityFromSourceText({ productName: "MIXED", quantity: 1, unitCost: 12, lineTotal: 12 }, "MIXED   2   6.00   3   4.00   12.00"), null);
 });

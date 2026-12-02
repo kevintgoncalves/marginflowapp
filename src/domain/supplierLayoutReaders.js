@@ -279,6 +279,22 @@ export function albionInvoiceDate(text = "") {
 
 const READERS = [readTgFruits, readAlbion, readElite, readDirectSeafood];
 
+// A layout reading is used only when its rows plus the printed charges equal the printed net to the
+// penny (or the gross less VAT when no net is printed). Any other difference is never turned into an
+// inferred adjustment: the invoice is read by the AI and flagged for review.
+export function layoutReadingAddsUp(reading = null) {
+  const lines = Array.isArray(reading?.lines) ? reading.lines : [];
+  if (!lines.length) return false;
+  const known = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
+  const net = known(reading.net_total)
+    ? Number(reading.net_total)
+    : (known(reading.gross_total) && known(reading.vat_total) ? money(Number(reading.gross_total) - Number(reading.vat_total)) : null);
+  if (net === null) return false;
+  const rows = lines.reduce((sum, line) => sum + Number(line.lineTotal || 0), 0);
+  const charges = (reading.adjustments || []).reduce((sum, adjustment) => sum + Number(adjustment.amount || 0), 0);
+  return Math.abs(money(rows + charges) - money(net)) <= 0.01 + 1e-9;
+}
+
 export function readInvoiceFromLayoutText(text = "") {
   if (!String(text || "").trim()) return null;
   for (const reader of READERS) {

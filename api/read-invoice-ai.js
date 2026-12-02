@@ -2,7 +2,7 @@ import { invoiceUnitCostFromExtraction, normalizeExtractedLineQuantities, quanti
 import { matchInvoiceLineToExistingProduct } from "../src/domain/invoiceProductMatching.js";
 import { PRODUCT_RESOLUTION_MODES, canonicalProductMatchSource } from "../src/domain/invoiceProductResolution.js";
 import { extractionQualityScore, fallbackReasonsForExtraction, validateInvoiceExtraction } from "../src/domain/invoiceValidation.js";
-import { albionInvoiceDate, readInvoiceFromLayoutText } from "../src/domain/supplierLayoutReaders.js";
+import { albionInvoiceDate, layoutReadingAddsUp, readInvoiceFromLayoutText } from "../src/domain/supplierLayoutReaders.js";
 import {
   PURCHASING_DOCUMENT_TYPES,
   defaultInventoryEffectForCreditReason,
@@ -772,8 +772,10 @@ export async function handleReadInvoiceAi(event) {
   if (!invoiceText && !attachedFiles.length) return json(400, { error: "Upload an invoice PDF/photo or provide invoice text" });
 
   // Known supplier layouts are read from the page text without the AI, and kept only when their
-  // rows add up to the printed totals. Anything else goes to the AI as before.
+  // rows add up to the printed net to the penny. Anything else goes to the AI as before, and a
+  // layout reading that was off is flagged on the invoice for review.
   const layoutRead = invoiceText ? readInvoiceFromLayoutText(invoiceText) : null;
+  let layoutTotalsDiffer = false;
   if (layoutRead) {
     const fromLayout = normalizeInvoice(layoutRead, invoiceText, {
       products: payload.products || [],
@@ -782,7 +784,11 @@ export async function handleReadInvoiceAi(event) {
       locationId: payload.locationId || "",
       modelUsed: `layout:${layoutRead.reader}`,
     });
-    const addsUp = fromLayout.lines.length > 0 && !(fromLayout.invoiceReviewReasons || []).includes("lines_do_not_add_up");
+    const addsUp = layoutReadingAddsUp(layoutRead)
+      && fromLayout.lines.length > 0
+      && !(fromLayout.invoiceReviewReasons || []).includes("lines_do_not_add_up")
+      && !(fromLayout.adjustments || []).some((adjustment) => adjustment.inferred);
+    layoutTotalsDiffer = !addsUp;
     if (addsUp) {
       safeLogInvoiceRun({ modelUsed: fromLayout.extractionModel, fallbackUsed: false, fallbackReason: "", processingDuration: 0, pageCount: 1, lineCount: fromLayout.lines.length, invoiceNeedsReview: fromLayout.invoiceNeedsReview });
       return json(200, { ...fromLayout, extractionModel: `layout:${layoutRead.reader}`, fallbackModelUsed: false, fallbackReason: "", legacyCompatibilityUsed: false });
@@ -885,6 +891,14 @@ export async function handleReadInvoiceAi(event) {
           invoiceReviewReasons: [...new Set([...(normalized.invoiceReviewReasons || []), "fallback_model_required"])],
         };
       }
+    }
+
+    if (layoutTotalsDiffer) {
+      normalized = {
+        ...normalized,
+        invoiceNeedsReview: true,
+        invoiceReviewReasons: [...new Set([...(normalized.invoiceReviewReasons || []), "layout_totals_differ"])],
+      };
     }
 
     normalized = {

@@ -12,8 +12,8 @@ const TG = (net) => `
                                                                                   TG Fruits Ltd Units 1,23
                                                                         Date/Tax Point:             14/11/26
     Date      Product                         Size                          QTY     Price     VAT       Total
-    14-NOV    BASIL                           X100G BAG                       2      1.50     0.00       3.00
-    14-NOV    MIXED BABY LEAF                 X500G BAG                       6      3.60     0.00      21.60
+    14-NOV    CHIVES                          X100G BAG                       3      1.00     0.00       3.00
+    14-NOV    WILD ROCKET                     X250G BAG                       8      2.70     0.00      21.60
     Ticket: 900111            Ref: .                                    Handling:              0.20
                                                                      Net Value             £ ${net}
                                                                      VAT                    £ 0.00
@@ -59,14 +59,14 @@ test("a TG Fruits invoice that adds up is read by its layout reader without call
   assert.equal(result.body.supplier, "TG Fruits");
   assert.equal(result.body.invoiceNumber, "900111");
   assert.equal(result.body.invoiceDate, "2026-11-14");
-  assert.deepEqual(result.body.lines.map((line) => [line.productName, line.quantity, line.unitCost, line.lineTotal]), [["BASIL", 2, 1.5, 3], ["MIXED BABY LEAF", 6, 3.6, 21.6]]);
+  assert.deepEqual(result.body.lines.map((line) => [line.productName, line.quantity, line.unitCost, line.lineTotal]), [["CHIVES", 3, 1, 3], ["WILD ROCKET", 8, 2.7, 21.6]]);
   assert.equal(result.body.invoiceReviewReasons.includes("lines_do_not_add_up"), false);
 });
 
 test("when the layout rows do not add up, the AI reads the invoice instead", async () => {
   const ai = {
     supplier: "TG Fruits", document_type: "invoice", document_number: "900111", invoiceDate: "2026-11-14", currency: "GBP",
-    lines: [{ productName: "BASIL", rawDescription: "BASIL", quantity: 2, unitCost: 1.5, lineTotal: 3, confidence: 0.9 }, { productName: "MIXED BABY LEAF", rawDescription: "MIXED BABY LEAF", quantity: 6, unitCost: 3.6, lineTotal: 21.6, confidence: 0.9 }, { productName: "LEMON", rawDescription: "LEMON", quantity: 10, unitCost: 0.3, lineTotal: 3, confidence: 0.9 }],
+    lines: [{ productName: "CHIVES", rawDescription: "CHIVES", quantity: 3, unitCost: 1, lineTotal: 3, confidence: 0.9 }, { productName: "WILD ROCKET", rawDescription: "WILD ROCKET", quantity: 8, unitCost: 2.7, lineTotal: 21.6, confidence: 0.9 }, { productName: "LEMON", rawDescription: "LEMON", quantity: 10, unitCost: 0.3, lineTotal: 3, confidence: 0.9 }],
     adjustments: [{ type: "handling", description: "Handling", amount: 0.2 }], net_total: 27.8, vat_total: 0, gross_total: 27.8,
   };
   const result = await read(TG("27.80"), ai);
@@ -100,4 +100,25 @@ test("AI path: Albion due date is replaced by the invoice date, and a weight lin
   assert.equal(result.body.lines[0].quantity, 2.1);
   assert.equal(result.body.lines[0].unitCost, 2.2);
   assert.equal(result.body.lines[0].lineTotal, 4.62);
+});
+
+test("a layout reading 2p off the printed net is not used: the AI reads it and the invoice is flagged for review", async () => {
+  // Rows 3.00 + 21.60 + handling 0.20 = 24.80; the page prints 24.82.
+  const ai = {
+    supplier: "TG Fruits", document_type: "invoice", document_number: "900111", invoiceDate: "2026-11-14", currency: "GBP",
+    lines: [{ productName: "CHIVES", rawDescription: "CHIVES", quantity: 3, unitCost: 1, lineTotal: 3, confidence: 0.9 }, { productName: "WILD ROCKET", rawDescription: "WILD ROCKET", quantity: 8, unitCost: 2.7, lineTotal: 21.6, confidence: 0.9 }],
+    adjustments: [{ type: "handling", description: "Handling", amount: 0.2 }], net_total: 24.82, vat_total: 0, gross_total: 24.82,
+  };
+  const result = await read(TG("24.82"), ai);
+  assert.equal(result.aiCalls, 1);
+  assert.notEqual(result.body.extractionModel, "layout:tg-fruits");
+  assert.ok(result.body.invoiceReviewReasons.includes("layout_totals_differ"));
+  assert.equal(result.body.invoiceNeedsReview, true);
+});
+
+test("a layout reading exact to the penny is used and has no inferred adjustment", async () => {
+  const result = await read(TG("24.80"));
+  assert.equal(result.aiCalls, 0);
+  assert.equal((result.body.adjustments || []).some((adjustment) => adjustment.inferred || /inferred/i.test(adjustment.description || "")), false);
+  assert.equal(result.body.invoiceReviewReasons.includes("layout_totals_differ"), false);
 });

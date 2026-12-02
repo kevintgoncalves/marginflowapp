@@ -1941,6 +1941,7 @@ function reviewReasonText(reason = "", documentType = PURCHASING_DOCUMENT_TYPES.
     invoice_total_mismatch: `${documentLabel} total does not match the sum of its lines`,
     invoice_subtotal_mismatch: `${documentLabel} subtotal does not match the sum of its lines`,
     lines_do_not_add_up: `The lines do not add up to the printed ${documentLabel.toLowerCase()} total: check quantities and prices before importing`,
+    layout_totals_differ: "The supplier layout did not add up to the printed net to the penny, so the AI read this invoice: check every line and any adjustment before importing",
     vat_mismatch: "VAT does not reconcile",
     duplicate_invoice_number: "Document number may already exist",
     missing_document_type: "Choose the document type",
