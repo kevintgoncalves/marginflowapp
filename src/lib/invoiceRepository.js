@@ -1,5 +1,6 @@
 import { invoiceWithVerifiedDepartments } from '../domain/invoiceDepartmentScope.js';
 import { compareInvoiceCollections } from "../domain/emergencyRecovery.js";
+import { productIdChangesFromStoredLines } from "../domain/catalogueDatabaseCheck.js";
 import { withCanonicalInvoiceFinancials } from "../domain/invoiceFinancials.js";
 import { firstInvoiceAmount } from "../domain/invoiceFinancials.js";
 import { readAllPages } from "./paginatedRead.js";
@@ -173,15 +174,38 @@ export async function persistRelationalInvoice(client, invoice = {}, scope = {},
   if (Number(result?.line_count) !== expectedLineCount || Number(result?.split_count) !== expectedSplitCount) {
     throw new Error(`Relational invoice verification failed: expected ${expectedLineCount} line(s) and ${expectedSplitCount} split(s), received ${Number(result?.line_count || 0)} and ${Number(result?.split_count || 0)}.`);
   }
+  // The server may store a line under the product it already had (matched by supplier and name)
+  // when the app's product id is not in the table. Read what was stored so the app can adopt it.
+  // A failed read keeps the save and the app's ids: productIdChanges is then null.
+  const productIdChanges = await storedProductIdChanges(client, result?.invoice_id || canonicalInvoice.id, canonicalInvoice.items);
+  const adoptedIds = new Map((productIdChanges || []).map((change) => [change.lineId, change.productId]));
+  const items = adoptedIds.size
+    ? canonicalInvoice.items.map((line) => adoptedIds.has(line.id)
+      ? { ...line, matchedProductId: adoptedIds.get(line.id), productId: adoptedIds.get(line.id) }
+      : line)
+    : canonicalInvoice.items;
   return {
     ...result,
+    productIdChanges,
     invoice: {
       ...canonicalInvoice,
+      items,
       id: result?.invoice_id || canonicalInvoice.id,
       relationalId: result?.invoice_id || canonicalInvoice.id,
       supplierId: result?.supplier_id || canonicalInvoice.supplierId,
     },
   };
+}
+
+async function storedProductIdChanges(client, invoiceId, items = []) {
+  if (!client?.from || !isCanonicalUuid(invoiceId)) return null;
+  try {
+    const { data, error } = await client.from("invoice_lines").select("id,product_id").eq("invoice_id", invoiceId);
+    if (error || !Array.isArray(data)) return null;
+    return productIdChangesFromStoredLines(items, data);
+  } catch {
+    return null;
+  }
 }
 
 export async function deleteRelationalInvoice(client, scope = {}, invoiceId = "") {

@@ -2,7 +2,7 @@ import { learnedDepartment } from './domain/supplierDepartments.js';
 import { completeInvoiceSaveLearning, invoiceSaveFailureMessage } from './domain/invoiceSaveCompletion.js';
 import { resolveLearningCatalogue } from './lib/learningCatalogue.js';
 import { loadDatabaseProduct, loadDatabaseProducts } from './lib/catalogueDatabaseRepository.js';
-import { addDatabaseProductsToCatalogue, compareCatalogueWithDatabase, productForExistingChoice } from './domain/catalogueDatabaseCheck.js';
+import { addDatabaseProductsToCatalogue, adoptServerProductIds, compareCatalogueWithDatabase, productForExistingChoice } from './domain/catalogueDatabaseCheck.js';
 import { PURCHASE_UNITS, purchaseDetails, purchaseDetailsForProduct } from './domain/purchaseUnits.js';
 import DataTable from "./components/DataTable.jsx";
 import InvoiceBrowser from "./components/InvoiceBrowser.jsx";
@@ -6495,6 +6495,14 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
     return { deleted: true };
   };
 
+  // The server stored a line under the product it already had: the catalogue adopts that id and
+  // keeps the app's product pointing to it, so the next invoice and "Use existing product" find it.
+  const adoptStoredProductIds = (persistence) => {
+    const changes = persistence?.result?.productIdChanges;
+    if (!Array.isArray(changes) || !changes.length) return;
+    setProducts((current) => adoptServerProductIds(current, changes).products);
+  };
+
   const persistInvoiceDocument = async (invoice, { forceUpdate = false, retry = false } = {}) => {
     // Older invoices opened from "View invoices" are not part of the in-memory working set
     // (only the latest page is loaded), so fall back to the opened cloud record itself.
@@ -6565,6 +6573,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
       setCloudError(`${result.error.message || "Invoice sync failed"} Cloud saving is not confirmed. Keep this page open and review pending invoices.`);
     } else if (result.persisted) {
       rememberCloudInvoice(result.invoice);
+      adoptStoredProductIds(result);
       if (result.invoice.supplierId) setSuppliers(current => current.map(supplier =>
         sameSupplierIdentity(supplier.name, result.invoice.supplier)
           ? {...supplier, relationalId:result.invoice.supplierId} : supplier));
@@ -6626,6 +6635,7 @@ function WorkspaceApp({ authMembership, authUser, demoMode = false, entitlementF
         });
         if (result.persisted) {
           rememberCloudInvoice(result.invoice);
+          adoptStoredProductIds(result);
           freshInvoices = upsertInvoiceInCollection(freshInvoices, result.invoice);
         }
         if (result.error) {

@@ -98,3 +98,77 @@ export async function productForExistingChoice(catalogue = [], productId = "", l
     return { product: null, fromDatabase: false, error: `Could not load this product from the database (${error?.message || "unknown error"}). The line was not changed.` };
   }
 }
+
+// After an invoice save: the lines whose product the server stored under another id than the one
+// the app sent (the app's id was not in the products table, and the server matched the line by
+// supplier and name to the product it already had). [{ lineId, requestedProductId, productId }].
+export function productIdChangesFromStoredLines(sentLines = [], storedRows = []) {
+  const storedById = new Map(storedRows.filter((row) => row?.id).map((row) => [String(row.id), text(row.product_id)]));
+  const changes = [];
+  sentLines.forEach((line) => {
+    const requestedProductId = text(line?.matchedProductId || line?.productId);
+    const productId = storedById.get(String(line?.id || ""));
+    if (requestedProductId && productId && requestedProductId !== productId) {
+      changes.push({ lineId: String(line.id), requestedProductId, productId });
+    }
+  });
+  return changes;
+}
+
+function entryKey(entry = {}) {
+  return text(entry.lineId) || JSON.stringify(entry);
+}
+
+function appendMissing(current = [], extra = []) {
+  const keys = new Set((current || []).map(entryKey));
+  return [...(current || []), ...(extra || []).filter((entry) => !keys.has(entryKey(entry)))];
+}
+
+// The catalogue adopting the server's product ids from productIdChangesFromStoredLines. The app
+// product is never removed: it is kept, inactive, pointing to the server's product
+// (mergedIntoProductId, as a product merge does), so recipes and older references still resolve.
+// The server's product gets the app product's details when the catalogue did not have it, or its
+// missing price entries and aliases when it did. Returns { products, adopted: [{ from, to }] }.
+export function adoptServerProductIds(catalogue = [], changes = [], { now = new Date().toISOString() } = {}) {
+  let products = [...catalogue];
+  const adopted = [];
+  const seen = new Set();
+  (changes || []).forEach(({ requestedProductId: from, productId: to } = {}) => {
+    if (!from || !to || from === to || seen.has(`${from}>${to}`)) return;
+    seen.add(`${from}>${to}`);
+    const source = products.find((product) => product?.id === from);
+    if (!source || source.mergedIntoProductId === to) return;
+    const target = products.find((product) => product?.id === to);
+    if (target && (target.mergedIntoProductId || target.active === false)) return;
+    const merged = target
+      ? {
+        ...target,
+        aliases: [...new Set([...(target.aliases || []), ...(source.aliases || [])])],
+        priceHistory: appendMissing(target.priceHistory, source.priceHistory),
+        supplierPrices: appendMissing(target.supplierPrices, source.supplierPrices),
+        supplierFormats: appendMissing(target.supplierFormats, source.supplierFormats),
+        legacyIds: [...new Set([...(target.legacyIds || []), from])],
+      }
+      : {
+        ...source,
+        id: to,
+        relationalId: to,
+        persistenceSource: "relational",
+        active: true,
+        legacyIds: [...new Set([...(source.legacyIds || []), from])],
+        adoptedFromAppProductAt: now,
+      };
+    const retired = {
+      ...source,
+      active: false,
+      archivedAt: source.archivedAt || now,
+      mergedAt: now,
+      mergedIntoProductId: to,
+      mergeMetadata: { ...(source.mergeMetadata || {}), canonicalProductId: to, mergedAt: now, reason: "server_product_id" },
+    };
+    products = products.map((product) => (product?.id === from ? retired : product?.id === to ? merged : product));
+    if (!target) products.push(merged);
+    adopted.push({ from, to });
+  });
+  return { products: adopted.length ? products : catalogue, adopted };
+}
